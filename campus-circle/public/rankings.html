@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>校园圈 · 热榜</title>
+  <link rel="stylesheet" href="/style.css">
+  <script>
+    const topic = new URLSearchParams(location.search).get('topic');
+    location.replace('/#rankings' + (topic ? '?topic=' + encodeURIComponent(topic) : ''));
+  </script>
+</head>
+<body>
+  <main class="shell shell--wide">
+    <section class="panel" style="margin-top:40px">
+      <h2>正在进入校园圈</h2>
+      <p class="muted">热榜已并入统一控制台。<a class="panel__link" href="/#rankings">如果未自动跳转，请点击这里</a></p>
+    </section>
+  </main>
+</body>
+</html>

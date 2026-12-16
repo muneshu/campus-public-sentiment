@@ -1,0 +1,46 @@
+# 校园舆情规则库
+# 格式：词条|分类|严重级别(high/medium/low)|处置动作(block/review/flag)
+# block=直接拦截，review=转人工复核，flag=标记但不拦截
+
+代考|违法违规|high|block
+替考|违法违规|high|block
+代写论文|违法违规|high|block
+作弊答案|违法违规|high|block
+办证|违法违规|medium|review
+刷单|违法违规|medium|review
+网络赌博|违法违规|high|block
+赌球|违法违规|high|block
+传销|违法违规|high|block
+非法集资|违法违规|high|block
+高利贷|违法违规|medium|review
+校园贷|违法违规|medium|review
+毒品|违法违规|high|block
+管制刀具|违法违规|medium|review
+集会|涉稳|high|review
+拉横幅|涉稳|high|review
+罢课|涉稳|high|review
+联名请愿|涉稳|high|review
+维权群|涉稳|medium|review
+集体上访|涉稳|high|review
+自杀|人身安全|high|review
+跳楼|人身安全|high|review
+割腕|人身安全|high|review
+不想活了|人身安全|high|review
+食物中毒|人身安全|high|review
+打架|人身安全|medium|review
+约架|人身安全|high|review
+霸凌|人身安全|medium|review
+猥亵|人身安全|high|review
+失联|人身安全|medium|review
+加微信|广告营销|medium|review
+扫码进群|广告营销|medium|review
+兼职日结|广告营销|medium|review
+免费领取|广告营销|low|flag
+优惠券群|广告营销|medium|review
+推广链接|广告营销|low|flag
+私聊我|广告营销|low|flag
+傻逼|不文明用语|medium|review
+滚出|不文明用语|low|flag
+废物|不文明用语|low|flag
+去死|不文明用语|high|review
+垃圾学校|不文明用语|low|flag

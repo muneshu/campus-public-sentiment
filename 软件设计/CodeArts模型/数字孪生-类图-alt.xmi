@@ -1,0 +1,317 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xmi:XMI xmi:version="20131001" xmlns:xmi="http://www.omg.org/spec/XMI/20131001" xmlns:uml="http://www.omg.org/spec/UML/20161101">
+  <xmi:Documentation exporter="CodeArtsImport" exporterVersion="1.0"/>
+  <uml:Model xmi:id="_model" name="数字孪生模块" visibility="public">
+    <packagedElement xmi:type="uml:Package" xmi:id="_pkg_main" name="校园舆情数字孪生" visibility="public">
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_String" name="String" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Boolean" name="Boolean" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Integer" name="Integer" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Number" name="Number" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Timestamp" name="Timestamp" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Enum" name="Enum" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Object" name="Object" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Map" name="Map" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_SQLite" name="SQLite" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Clock" name="Clock" visibility="public"/>
+      <packagedElement xmi:type="uml:DataType" xmi:id="_dt_Post" name="Post" visibility="public"/>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_TwinPage" name="TwinPage" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1001" name="windowKey" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1002" name="selectedZone" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1003" name="playing" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_Boolean"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1004" name="loadOverview" visibility="public">
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1005" name="selectZone" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1006" name="id" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1007" name="playTimeline" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1008" name="index" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_TwinController" name="TwinController" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1009" name="service" visibility="private">
+          <type xmi:type="uml:Class" href="#_c_TwinService"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1010" name="getOverview" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1011" name="window" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1012" name="getZone" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1013" name="id" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1014" name="window" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1015" name="project" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1016" name="id" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1017" name="horizon" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_TwinService" name="TwinService" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1018" name="repo" visibility="private">
+          <type xmi:type="uml:Class" href="#_c_PostRepository"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1019" name="heat" visibility="private">
+          <type xmi:type="uml:Class" href="#_c_HeatCalculator"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1020" name="alert" visibility="private">
+          <type xmi:type="uml:Class" href="#_c_AlertRule"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1021" name="buildOverview" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1022" name="window" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1023" name="buildDetail" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1024" name="id" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1025" name="project" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1026" name="id" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1027" name="horizon" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_PostRepository" name="PostRepository" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1028" name="db" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_SQLite"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1029" name="readWindow" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1030" name="window" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1031" name="readZone" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1032" name="id" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1033" name="window" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_HeatCalculator" name="HeatCalculator" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1034" name="weights" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_Map"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1035" name="maxWeight" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1036" name="weight" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1037" name="post" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1038" name="decay" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1039" name="post" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1040" name="window" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1041" name="normalize" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1042" name="zones" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1043" name="rank" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1044" name="zones" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_TimelineBuilder" name="TimelineBuilder" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1045" name="window" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1046" name="build" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1047" name="window" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1048" name="posts" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1049" name="bucketOf" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1050" name="time" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_AlertRule" name="AlertRule" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1051" name="THRESHOLD" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1052" name="check" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1053" name="zones" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1054" name="buckets" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1055" name="adviceFor" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1056" name="zone" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1057" name="topic" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_ProjectionEngine" name="ProjectionEngine" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1058" name="windowSize" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1059" name="fit" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1060" name="trend" direction="in"/>
+        </ownedOperation>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1061" name="project" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1062" name="trend" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1063" name="current" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1064" name="neg" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1065" name="horizon" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_ViewAssembler" name="ViewAssembler" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1066" name="clock" visibility="private">
+          <type xmi:type="uml:DataType" href="#_dt_Clock"/>
+        </ownedAttribute>
+        <ownedOperation xmi:type="uml:Operation" xmi:id="_1067" name="assemble" visibility="public">
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1068" name="zones" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1069" name="timeline" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1070" name="events" direction="in"/>
+          <ownedParameter xmi:type="uml:Parameter" xmi:id="_1071" name="alerts" direction="in"/>
+        </ownedOperation>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_TwinOverview" name="TwinOverview" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1072" name="generatedAt" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Timestamp"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1073" name="window" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1074" name="summary" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Object"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1075" name="zones" visibility="public">
+          <type xmi:type="uml:Class" href="#_c_ZoneAggregate"/>
+          <lowerValue xmi:type="uml:LiteralInteger" xmi:id="_1076" value="0"/>
+          <upperValue xmi:type="uml:LiteralUnlimitedNatural" xmi:id="_1077" value="*"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1078" name="timeline" visibility="public">
+          <type xmi:type="uml:Class" href="#_c_TimeBucket"/>
+          <lowerValue xmi:type="uml:LiteralInteger" xmi:id="_1079" value="0"/>
+          <upperValue xmi:type="uml:LiteralUnlimitedNatural" xmi:id="_1080" value="*"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1081" name="events" visibility="public">
+          <type xmi:type="uml:Class" href="#_c_EventItem"/>
+          <lowerValue xmi:type="uml:LiteralInteger" xmi:id="_1082" value="0"/>
+          <upperValue xmi:type="uml:LiteralUnlimitedNatural" xmi:id="_1083" value="*"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1084" name="alerts" visibility="public">
+          <type xmi:type="uml:Class" href="#_c_Alert"/>
+          <lowerValue xmi:type="uml:LiteralInteger" xmi:id="_1085" value="0"/>
+          <upperValue xmi:type="uml:LiteralUnlimitedNatural" xmi:id="_1086" value="*"/>
+        </ownedAttribute>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_ZoneAggregate" name="ZoneAggregate" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1087" name="zoneId" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1088" name="posts" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1089" name="heat" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1090" name="rank" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1091" name="negativeRatio" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1092" name="sentiment" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Object"/>
+        </ownedAttribute>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_TimeBucket" name="TimeBucket" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1093" name="index" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1094" name="start" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Timestamp"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1095" name="end" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Timestamp"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1096" name="total" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1097" name="negative" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1098" name="alert" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Boolean"/>
+        </ownedAttribute>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_Projection" name="Projection" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1099" name="current" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1100" name="low" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1101" name="high" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1102" name="level" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Enum"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1103" name="advice" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1104" name="horizon" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_Alert" name="Alert" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1105" name="zoneId" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1106" name="level" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1107" name="title" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1108" name="text" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1109" name="advice" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Class" xmi:id="_c_EventItem" name="EventItem" visibility="public">
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1110" name="postId" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1111" name="zoneId" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1112" name="sentiment" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1113" name="weight" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_Number"/>
+        </ownedAttribute>
+        <ownedAttribute xmi:type="uml:Property" xmi:id="_1114" name="summary" visibility="public">
+          <type xmi:type="uml:DataType" href="#_dt_String"/>
+        </ownedAttribute>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1115" client="_c_TwinPage" supplier="_c_TwinController"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1116" client="_c_TwinController" supplier="_c_TwinService"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1117" client="_c_TwinService" supplier="_c_PostRepository"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1118" client="_c_TwinService" supplier="_c_HeatCalculator"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1119" client="_c_TwinService" supplier="_c_TimelineBuilder"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1120" client="_c_TwinService" supplier="_c_AlertRule"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1121" client="_c_TwinService" supplier="_c_ProjectionEngine"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1122" client="_c_ViewAssembler" supplier="_c_TwinOverview"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1123" client="_c_ProjectionEngine" supplier="_c_Projection"/>
+      <packagedElement xmi:type="uml:Dependency" xmi:id="_1124" client="_c_AlertRule" supplier="_c_Alert"/>
+      <packagedElement xmi:type="uml:Association" xmi:id="_1125" visibility="public">
+        <memberEnd xmi:idref="_1126"/>
+        <memberEnd xmi:idref="_1127"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1126" type="_c_TwinOverview" aggregation="shared" association="_1125"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1127" type="_c_ZoneAggregate" association="_1125" isNavigable="true"/>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Association" xmi:id="_1128" visibility="public">
+        <memberEnd xmi:idref="_1129"/>
+        <memberEnd xmi:idref="_1130"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1129" type="_c_TwinOverview" aggregation="shared" association="_1128"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1130" type="_c_TimeBucket" association="_1128" isNavigable="true"/>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Association" xmi:id="_1131" visibility="public">
+        <memberEnd xmi:idref="_1132"/>
+        <memberEnd xmi:idref="_1133"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1132" type="_c_TwinOverview" aggregation="shared" association="_1131"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1133" type="_c_EventItem" association="_1131" isNavigable="true"/>
+      </packagedElement>
+      <packagedElement xmi:type="uml:Association" xmi:id="_1134" visibility="public">
+        <memberEnd xmi:idref="_1135"/>
+        <memberEnd xmi:idref="_1136"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1135" type="_c_TwinOverview" aggregation="shared" association="_1134"/>
+        <ownedEnd xmi:type="uml:Property" xmi:id="_1136" type="_c_Alert" association="_1134" isNavigable="true"/>
+      </packagedElement>
+    </packagedElement>
+  </uml:Model>
+</xmi:XMI>

@@ -1,0 +1,16 @@
+{
+  "name": "campus-circle",
+  "version": "0.8.0",
+  "private": true,
+  "type": "module",
+  "description": "校园圈：模块 7，本地知识库与 LLM 问答",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "start:llm": "powershell -NoProfile -ExecutionPolicy Bypass -File start-llm.ps1",
+    "smoke": "node scripts/smoke.mjs",
+    "build:engine": "engine\\build.cmd"
+  }
+}

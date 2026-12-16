@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>校园圈 · 校园实时动态与数字孪生</title>
+  <meta name="description" content="校园圈一体化控制台：信息流、舆情看板、话题热榜、审核台与数字孪生沙盘在同一页面切换，数据由 C++ 规则引擎与 Python 语义服务共同驱动。">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar__inner">
+      <a class="brand" href="#feed">
+        <span class="brand__mark">圈</span>
+        <span class="brand__text">校园圈<em>CAMPUS CIRCLE</em></span>
+      </a>
+
+      <nav class="topnav" id="topnav" aria-label="主导航">
+        <button class="topnav__item is-active" type="button" data-view="feed">信息流</button>
+        <button class="topnav__item" type="button" data-view="analytics">舆情看板</button>
+        <button class="topnav__item" type="button" data-view="rankings">热榜</button>
+        <button class="topnav__item" type="button" data-view="admin">审核台</button>
+        <button class="topnav__item" type="button" data-view="twin">数字孪生</button>
+        <button class="topnav__item" type="button" data-view="kb">知识库</button>
+      </nav>
+
+      <div class="topbar__right">
+        <div class="userchip" id="userChip" hidden>
+          <span class="avatar avatar--sm" id="userAvatar"></span>
+          <span class="userchip__name" id="userName"></span>
+          <button class="linkbtn" id="logoutBtn" type="button">退出</button>
+        </div>
+        <span class="envtag" id="engineTag">引擎检测中</span>
+        <span class="envtag">模块 7 · 知识库</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ================= 信息流 ================= -->
+  <section class="view" data-view="feed">
+    <main class="shell">
+      <div class="main">
+        <section class="pagehead">
+          <p class="pagehead__kicker">校园实时动态</p>
+          <h1>下课十分钟，校园正在发生什么</h1>
+          <p class="pagehead__sub">学号登录、发布动态、最新与热门信息流。发布内容会实时经过 C++ 规则引擎的敏感词与重复度检测，命中规则的内容转人工复核；点赞与评论即时落库，评论同样过风控。</p>
+        </section>
+
+        <section class="panel composer" id="composer" hidden>
+          <div class="composer__top">
+            <span class="avatar" id="composeAvatar">我</span>
+            <textarea id="composeText" rows="3" maxlength="1000" placeholder="分享此刻的校园生活，或说点树洞里的话……"></textarea>
+          </div>
+          <div class="composer__bar">
+            <label class="field field--inline">
+              <span>区块</span>
+              <select id="composeZone">
+                <option>宿舍区</option>
+                <option>教学楼 A</option>
+                <option>图书馆</option>
+                <option>第三食堂</option>
+                <option>操场</option>
+              </select>
+            </label>
+
+            <button class="switch" id="anonSwitch" type="button" role="switch" aria-checked="false">
+              <span class="switch__track"><i></i></span>
+              <span class="switch__label" id="anonLabel">实名发布</span>
+            </button>
+
+            <span class="counter" id="charCount">0 / 1000</span>
+            <button class="btn btn--primary" id="publishBtn" type="button" disabled>发布</button>
+          </div>
+        </section>
+
+        <section class="panel loginpanel" id="loginPanel">
+          <h2>用学号进入校园圈</h2>
+          <p class="muted">演示环境不校验密码，首次登录自动创建账号。真实部署时由校园统一身份认证接管。</p>
+          <form class="loginform" id="loginForm">
+            <label class="field">
+              <span>学号</span>
+              <input id="studentNo" name="studentNo" inputmode="numeric" autocomplete="username" placeholder="例如 2023010101" required>
+            </label>
+            <label class="field">
+              <span>昵称</span>
+              <input id="nickname" name="nickname" maxlength="12" autocomplete="nickname" placeholder="2–12 个字符" required>
+            </label>
+            <button class="btn btn--primary loginform__submit" type="submit">进入校园圈</button>
+          </form>
+          <p class="loginpanel__hint">已有种子账号：2023010101 林知夏 / 2023010102 陈屿</p>
+        </section>
+
+        <section class="feed">
+          <div class="feed__head">
+            <div class="tabs" id="sortTabs" role="tablist" aria-label="信息流排序">
+              <button class="tab is-active" type="button" data-sort="new" role="tab" aria-selected="true">最新</button>
+              <button class="tab" type="button" data-sort="hot" role="tab" aria-selected="false">热门</button>
+            </div>
+            <span class="feed__meta" id="feedMeta"></span>
+          </div>
+
+          <div class="postlist" id="postList"></div>
+          <div class="feed__empty" id="feedEmpty" hidden>这里还没有动态，发布第一条吧。</div>
+          <button class="loadmore" id="loadMore" type="button" hidden>加载更多</button>
+        </section>
+      </div>
+
+      <aside class="side">
+        <section class="panel">
+          <div class="panel__head">
+            <h2>校园区块动态量</h2>
+            <span>全部动态</span>
+          </div>
+          <div class="zonebars" id="zoneBars"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>热门话题</h2>
+            <a class="panel__link" href="#rankings">全部榜单</a>
+          </div>
+          <div class="topicchips" id="topicChips"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>模块进度</h2>
+            <span>7 / 7</span>
+          </div>
+          <ol class="steps">
+            <li class="is-done">登录、发帖与信息流</li>
+            <li class="is-done">规则库与内容风控</li>
+            <li class="is-done">点赞、评论与舆情统计</li>
+            <li class="is-done">热榜与话题聚合</li>
+            <li class="is-done">AI 语义识别（Python）</li>
+            <li class="is-done">数字孪生沙盘</li>
+            <li class="is-done">本地知识库与 LLM 问答</li>
+          </ol>
+          <p class="panel__note">C++ 引擎负责热度、情绪与话题词抽取；Python 语义服务识别反讽并修正情绪；数字孪生把区块热度与情绪映射到沙盘；知识库用 BM25 检索校园指南，并可按配置交给 LLM 生成回答。</p>
+        </section>
+      </aside>
+    </main>
+  </section>
+
+  <!-- ================= 舆情看板 ================= -->
+  <section class="view" data-view="analytics" hidden>
+    <main class="shell shell--wide">
+      <section class="pagehead">
+        <p class="pagehead__kicker">舆情数据分析</p>
+        <h1>校园情绪与热点，一屏看清</h1>
+        <p class="pagehead__sub">C++ 引擎负责规则风控、情绪判定与热度计算，Python 语义服务识别反讽、话题与意图并修正情绪结论；看板汇总全部结果。</p>
+      </section>
+
+      <section class="statrow" id="statRow"></section>
+
+      <div class="dash-grid">
+        <section class="panel">
+          <div class="panel__head">
+            <h2>情绪分布</h2>
+            <span>全部已发布动态</span>
+          </div>
+          <div class="sentimentbar" id="sentimentBar"></div>
+          <div class="sentimentlegend" id="sentimentLegend"></div>
+          <p class="panel__note" id="sentimentNote"></p>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>风险等级</h2>
+            <span>规则引擎判定</span>
+          </div>
+          <div class="riskbars" id="riskBars"></div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel__head">
+          <h2>24 小时发帖趋势</h2>
+          <span id="trendMeta"></span>
+        </div>
+        <div class="chart" id="trendChart"></div>
+        <p class="panel__note">柱高为每小时发帖量，柱底红色部分为负面情绪动态。</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel__head">
+          <h2>AI 语义洞察</h2>
+          <span id="aiMeta">Python 语义服务</span>
+        </div>
+        <div class="statrow statrow--inline" id="aiStats"></div>
+        <div class="riskbars" id="aiTopics"></div>
+        <p class="panel__note" id="aiNote"></p>
+      </section>
+
+      <div class="dash-grid">
+        <section class="panel">
+          <div class="panel__head">
+            <h2>区块热度</h2>
+            <span>按互动量排序</span>
+          </div>
+          <div class="zonetable" id="zoneTable"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>热点动态 Top 5</h2>
+            <span id="hotMeta"></span>
+          </div>
+          <ol class="hotlist" id="hotList"></ol>
+        </section>
+      </div>
+
+      <p class="dashfoot" id="dashFoot"></p>
+    </main>
+  </section>
+
+  <!-- ================= 热榜 ================= -->
+  <section class="view" data-view="rankings" hidden>
+    <main class="shell shell--wide">
+      <section class="pagehead">
+        <p class="pagehead__kicker">模块 4 · 热榜与话题聚合</p>
+        <h1>此刻校园最热的话题</h1>
+        <p class="pagehead__sub">C++ 引擎从时间窗口内的动态中抽取高频话题词，结合点赞、评论与时间衰减计算话题热度；榜单每 60 秒自动刷新，点击话题可下钻查看相关动态。</p>
+      </section>
+
+      <div class="rankbar">
+        <div class="tabs" id="rankWindowTabs" role="tablist" aria-label="榜单时间窗口">
+          <button class="tab is-active" type="button" data-window="24h" role="tab" aria-selected="true">24 小时</button>
+          <button class="tab" type="button" data-window="7d" role="tab" aria-selected="false">近 7 天</button>
+        </div>
+        <span class="feed__meta" id="rankMeta"></span>
+      </div>
+
+      <section class="statrow" id="rankStats"></section>
+
+      <div class="dash-grid">
+        <section class="panel">
+          <div class="panel__head">
+            <h2>话题榜</h2>
+            <span id="topicMeta">引擎抽取</span>
+          </div>
+          <ol class="topiclist" id="topicList"></ol>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>区块热度</h2>
+            <span>按互动量排序</span>
+          </div>
+          <div class="zonetable" id="rankZoneTable"></div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel__head">
+          <h2>热帖 Top 10</h2>
+          <span>C++ 热度公式</span>
+        </div>
+        <ol class="ranklist" id="rankPostList"></ol>
+      </section>
+
+      <section class="panel" id="topicPanel" hidden>
+        <div class="panel__head">
+          <h2 id="topicTitle">话题</h2>
+          <button class="linkbtn" id="topicClose" type="button">收起</button>
+        </div>
+        <div class="topicpanel__body" id="topicPosts"></div>
+      </section>
+
+      <p class="dashfoot" id="rankFoot"></p>
+    </main>
+  </section>
+
+  <!-- ================= 审核台 ================= -->
+  <section class="view" data-view="admin" hidden>
+    <main class="shell shell--wide">
+      <section class="pagehead">
+        <p class="pagehead__kicker">模块 3 · 内容风控与互动治理</p>
+        <h1>审核台与规则库</h1>
+        <p class="pagehead__sub">敏感词由 C++ 引擎以 DFA 方式实时匹配，命中后按规则动作拦截或转人工复核；动态与评论共用同一套规则库，重复内容通过 SimHash 指纹在 24 小时窗口内识别。</p>
+      </section>
+
+      <section class="panel" id="gatePanel" hidden>
+        <h2>输入管理密钥</h2>
+        <p class="muted">默认密钥为 campus-admin，可通过环境变量 ADMIN_KEY 覆盖。</p>
+        <form class="loginform" id="gateForm">
+          <label class="field">
+            <span>管理密钥</span>
+            <input id="gateKey" type="password" autocomplete="current-password" required>
+          </label>
+          <button class="btn btn--primary loginform__submit" type="submit">进入审核台</button>
+        </form>
+      </section>
+
+      <div id="adminBody" hidden>
+        <div class="statrow" id="adminStats"></div>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>待审核队列</h2>
+            <span id="queueCount">0 条</span>
+          </div>
+          <div id="queueList"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>规则库</h2>
+            <span id="ruleCount">0 条</span>
+          </div>
+
+          <form class="ruleform" id="ruleForm">
+            <label class="field">
+              <span>词条</span>
+              <input id="ruleWord" maxlength="40" required placeholder="例如：代考">
+            </label>
+            <label class="field">
+              <span>分类</span>
+              <select id="ruleCategory"></select>
+            </label>
+            <label class="field">
+              <span>级别</span>
+              <select id="ruleSeverity"></select>
+            </label>
+            <label class="field">
+              <span>动作</span>
+              <select id="ruleAction"></select>
+            </label>
+            <div class="ruleform__actions">
+              <button class="btn btn--primary btn--sm" id="ruleSubmit" type="submit">添加</button>
+              <button class="btn btn--ghost btn--sm" id="ruleCancel" type="button" hidden>取消</button>
+            </div>
+          </form>
+
+          <div class="ruletable__wrap">
+            <table class="ruletable">
+              <thead>
+                <tr><th>词条</th><th>分类</th><th>级别</th><th>动作</th><th class="ruletable__ops">操作</th></tr>
+              </thead>
+              <tbody id="ruleRows"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </section>
+
+  <!-- ================= 数字孪生 ================= -->
+  <section class="view" data-view="twin" hidden>
+    <main class="shell shell--wide">
+      <section class="pagehead twin-head">
+        <div>
+          <p class="pagehead__kicker">数字孪生沙盘</p>
+          <h1>此刻校园，哪里在热</h1>
+          <p class="pagehead__sub">帖子按区块归集为热度与情绪信号；滚轮缩放、拖拽平移，点击区块查看切片，拖动时间轴回放窗口内的态势变化。</p>
+        </div>
+        <div class="twin-head__side">
+          <span class="envtag" id="syncTag">每 10 秒刷新</span>
+          <div class="tabs twin-window" id="twinWindowTabs" role="tablist" aria-label="时间窗口">
+            <button class="tab" type="button" data-window="30m" role="tab">30 分钟</button>
+            <button class="tab is-active" type="button" data-window="24h" role="tab">24 小时</button>
+            <button class="tab" type="button" data-window="7d" role="tab">7 天</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="statrow" id="twinStats"></section>
+
+      <div class="twin-alertstrip" id="alertStrip" hidden></div>
+
+      <div class="twin-layout">
+        <section class="panel twin-map-panel">
+          <div class="panel__head">
+            <h2>校园态势沙盘</h2>
+            <span id="twinMeta">加载中</span>
+          </div>
+
+          <div class="twin-toolbar">
+            <div class="tabs twin-layers" id="layerTabs" role="tablist" aria-label="图层">
+              <button class="tab is-active" type="button" data-layer="heat" role="tab">热力图层</button>
+              <button class="tab" type="button" data-layer="sent" role="tab">情绪图层</button>
+            </div>
+            <span class="twin-replaytag" id="replayTag" hidden>回放模式</span>
+            <span class="twin-zoominfo" id="zoomInfo">100%</span>
+          </div>
+
+          <div class="twin-map" id="twinMap">
+            <svg id="twinSvg" viewBox="0 0 720 480" role="img" aria-label="校园数字孪生沙盘，五个区块按热度或情绪着色">
+              <defs>
+                <linearGradient id="lawn" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#F8F7F0"></stop>
+                  <stop offset="1" stop-color="#EFEEE4"></stop>
+                </linearGradient>
+                <linearGradient id="pond" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#CFE3E4"></stop>
+                  <stop offset="1" stop-color="#B7D4D6"></stop>
+                </linearGradient>
+                <pattern id="winGrid" width="14" height="12" patternUnits="userSpaceOnUse">
+                  <rect x="3.5" y="3.5" width="6" height="4" rx="1" fill="rgba(255,255,255,.45)"></rect>
+                </pattern>
+                <clipPath id="mapClip">
+                  <rect x="18" y="18" width="684" height="444" rx="18"></rect>
+                </clipPath>
+              </defs>
+
+              <g class="twin-ground" aria-hidden="true" clip-path="url(#mapClip)">
+                <rect x="18" y="18" width="684" height="444" rx="18" fill="url(#lawn)"></rect>
+
+                <g class="twin-grid">
+                  <path d="M18 62 L702 404"></path>
+                  <path d="M18 142 L702 484"></path>
+                  <path d="M18 -18 L702 324"></path>
+                  <path d="M18 418 L702 76"></path>
+                  <path d="M18 338 L702 -4"></path>
+                  <path d="M18 498 L702 156"></path>
+                </g>
+
+                <ellipse cx="94" cy="404" rx="52" ry="16" fill="url(#pond)"></ellipse>
+                <ellipse cx="94" cy="402" rx="33" ry="8.5" fill="rgba(255,255,255,.32)"></ellipse>
+
+                <path d="M40 424 Q210 406 380 424 T690 416" fill="none" stroke="#E6E3D8" stroke-width="9" stroke-linecap="round"></path>
+                <path d="M110 372 Q250 356 360 372 T610 366" fill="none" stroke="#EDEAE0" stroke-width="4" stroke-linecap="round"></path>
+                <path d="M352 26 Q342 220 358 452" fill="none" stroke="#EDEAE0" stroke-width="7" stroke-linecap="round"></path>
+                <path d="M240 452 Q300 392 360 372" fill="none" stroke="#F0EDE3" stroke-width="3" stroke-linecap="round"></path>
+
+                <g class="twin-trees">
+                  <circle cx="70" cy="352" r="7" fill="#CBDCCF"></circle>
+                  <circle cx="72" cy="342" r="5" fill="#DCE8DE"></circle>
+                  <circle cx="650" cy="352" r="7" fill="#CBDCCF"></circle>
+                  <circle cx="648" cy="342" r="5" fill="#DCE8DE"></circle>
+                  <circle cx="660" cy="408" r="6" fill="#DCE8DE"></circle>
+                  <circle cx="58" cy="408" r="6" fill="#DCE8DE"></circle>
+                  <circle cx="56" cy="120" r="8" fill="#CBDCCF"></circle>
+                  <circle cx="70" cy="112" r="5" fill="#DCE8DE"></circle>
+                  <circle cx="666" cy="128" r="8" fill="#CBDCCF"></circle>
+                  <circle cx="652" cy="120" r="5" fill="#DCE8DE"></circle>
+                  <circle cx="300" cy="440" r="6" fill="#DCE8DE"></circle>
+                  <circle cx="314" cy="434" r="4" fill="#CBDCCF"></circle>
+                </g>
+
+                <g class="twin-compass" transform="translate(668,62)">
+                  <circle r="16" fill="rgba(255,255,255,.72)" stroke="#E2DFD3"></circle>
+                  <path d="M0 -9 L4 2 L0 0 L-4 2 Z" fill="#1F7A5C"></path>
+                  <text y="13" text-anchor="middle">N</text>
+                </g>
+
+                <g class="twin-scale" transform="translate(44,446)">
+                  <line x1="0" y1="0" x2="58" y2="0"></line>
+                  <line x1="0" y1="-3" x2="0" y2="3"></line>
+                  <line x1="58" y1="-3" x2="58" y2="3"></line>
+                  <text x="29" y="-6" text-anchor="middle">50 m</text>
+                </g>
+              </g>
+
+              <g class="twin-block" data-zone="dorm" tabindex="0" role="button" aria-label="宿舍区">
+                <polygon class="twin-shadow" points="108,366 188,402 268,366 188,330"></polygon>
+                <ellipse class="twin-halo" cx="180" cy="378" rx="94" ry="30"></ellipse>
+                <ellipse class="twin-ring" cx="180" cy="378" rx="92" ry="30"></ellipse>
+                <polygon class="face face--left" points="100,304 180,340 180,392 100,356"></polygon>
+                <polygon class="face face--right" points="260,304 180,340 180,392 260,356"></polygon>
+                <polygon class="face face--top" points="180,268 260,304 180,340 100,304"></polygon>
+                <polygon class="face-win face-win--left" points="100,304 180,340 180,392 100,356"></polygon>
+                <polygon class="face-win face-win--right" points="260,304 180,340 180,392 260,356"></polygon>
+                <text class="twin-block__name" x="180" y="308" text-anchor="middle">宿舍区</text>
+                <text class="twin-block__heat" x="180" y="325" text-anchor="middle">0</text>
+                <g class="twin-beacon" transform="translate(180,250)">
+                  <circle r="9"></circle>
+                  <text y="3.5" text-anchor="middle">!</text>
+                </g>
+              </g>
+
+              <g class="twin-block" data-zone="teach" tabindex="0" role="button" aria-label="教学楼 A">
+                <polygon class="twin-shadow" points="182,210 270,252 358,210 270,168"></polygon>
+                <ellipse class="twin-halo" cx="262" cy="222" rx="96" ry="32"></ellipse>
+                <ellipse class="twin-ring" cx="262" cy="222" rx="94" ry="32"></ellipse>
+                <polygon class="face face--left" points="174,148 262,190 262,242 174,200"></polygon>
+                <polygon class="face face--right" points="350,148 262,190 262,242 350,200"></polygon>
+                <polygon class="face face--top" points="262,106 350,148 262,190 174,148"></polygon>
+                <polygon class="face-win face-win--left" points="174,148 262,190 262,242 174,200"></polygon>
+                <polygon class="face-win face-win--right" points="350,148 262,190 262,242 350,200"></polygon>
+                <text class="twin-block__name" x="262" y="152" text-anchor="middle">教学楼 A</text>
+                <text class="twin-block__heat" x="262" y="169" text-anchor="middle">0</text>
+                <g class="twin-beacon" transform="translate(262,88)">
+                  <circle r="9"></circle>
+                  <text y="3.5" text-anchor="middle">!</text>
+                </g>
+              </g>
+
+              <g class="twin-block" data-zone="library" tabindex="0" role="button" aria-label="图书馆">
+                <polygon class="twin-shadow" points="428,174 510,212 592,174 510,136"></polygon>
+                <ellipse class="twin-halo" cx="500" cy="188" rx="94" ry="32"></ellipse>
+                <ellipse class="twin-ring" cx="500" cy="188" rx="92" ry="32"></ellipse>
+                <polygon class="face face--left" points="418,112 500,150 500,204 418,166"></polygon>
+                <polygon class="face face--right" points="582,112 500,150 500,204 582,166"></polygon>
+                <polygon class="face face--top" points="500,74 582,112 500,150 418,112"></polygon>
+                <polygon class="face-win face-win--left" points="418,112 500,150 500,204 418,166"></polygon>
+                <polygon class="face-win face-win--right" points="582,112 500,150 500,204 582,166"></polygon>
+                <text class="twin-block__name" x="500" y="116" text-anchor="middle">图书馆</text>
+                <text class="twin-block__heat" x="500" y="133" text-anchor="middle">0</text>
+                <g class="twin-beacon" transform="translate(500,56)">
+                  <circle r="9"></circle>
+                  <text y="3.5" text-anchor="middle">!</text>
+                </g>
+              </g>
+
+              <g class="twin-block" data-zone="canteen" tabindex="0" role="button" aria-label="第三食堂">
+                <polygon class="twin-shadow" points="298,358 374,390 450,358 374,326"></polygon>
+                <ellipse class="twin-halo" cx="366" cy="372" rx="86" ry="28"></ellipse>
+                <ellipse class="twin-ring" cx="366" cy="372" rx="84" ry="28"></ellipse>
+                <polygon class="face face--left" points="290,306 366,338 366,378 290,346"></polygon>
+                <polygon class="face face--right" points="442,306 366,338 366,378 442,346"></polygon>
+                <polygon class="face face--top" points="366,274 442,306 366,338 290,306"></polygon>
+                <polygon class="face-win face-win--left" points="290,306 366,338 366,378 290,346"></polygon>
+                <polygon class="face-win face-win--right" points="442,306 366,338 366,378 442,346"></polygon>
+                <text class="twin-block__name" x="366" y="310" text-anchor="middle">第三食堂</text>
+                <text class="twin-block__heat" x="366" y="327" text-anchor="middle">0</text>
+                <g class="twin-beacon" transform="translate(366,256)">
+                  <circle r="9"></circle>
+                  <text y="3.5" text-anchor="middle">!</text>
+                </g>
+              </g>
+
+              <g class="twin-block" data-zone="field" tabindex="0" role="button" aria-label="操场">
+                <polygon class="twin-shadow" points="460,308 556,342 652,308 556,274"></polygon>
+                <ellipse class="twin-halo" cx="548" cy="296" rx="104" ry="32"></ellipse>
+                <ellipse class="twin-ring" cx="548" cy="296" rx="102" ry="32"></ellipse>
+                <polygon class="face face--left" points="452,262 548,296 548,310 452,276"></polygon>
+                <polygon class="face face--right" points="644,262 548,296 548,310 644,276"></polygon>
+                <polygon class="face face--top" points="548,228 644,262 548,296 452,262"></polygon>
+                <ellipse class="twin-track" cx="548" cy="262" rx="72" ry="23"></ellipse>
+                <ellipse class="twin-track twin-track--inner" cx="548" cy="262" rx="48" ry="14"></ellipse>
+                <text class="twin-block__name" x="548" y="257" text-anchor="middle">操场</text>
+                <text class="twin-block__heat" x="548" y="274" text-anchor="middle">0</text>
+                <g class="twin-beacon" transform="translate(548,210)">
+                  <circle r="9"></circle>
+                  <text y="3.5" text-anchor="middle">!</text>
+                </g>
+              </g>
+
+              <g id="dotLayer" aria-hidden="true"></g>
+            </svg>
+
+            <div class="twin-zoom">
+              <button type="button" id="zoomIn" aria-label="放大">+</button>
+              <button type="button" id="zoomOut" aria-label="缩小">−</button>
+              <button type="button" id="zoomReset" aria-label="复位视角">⟳</button>
+            </div>
+
+            <div class="twin-empty" id="mapEmpty" hidden>
+              <strong>该窗口暂无动态</strong>
+              <span>换个时间窗口，或先发布一条动态看看</span>
+              <button class="btn btn--sm btn--ghost" id="emptySwitch" type="button">切到 24 小时</button>
+            </div>
+
+            <div class="twin-tip" id="twinTip" hidden></div>
+          </div>
+
+          <div class="twin-legend" id="legendHeat">
+            <span>热度</span>
+            <span class="heatbar" aria-hidden="true">
+              <i class="heatbar__seg heatbar__seg--1"></i>
+              <i class="heatbar__seg heatbar__seg--2"></i>
+              <i class="heatbar__seg heatbar__seg--3"></i>
+              <i class="heatbar__seg heatbar__seg--4"></i>
+              <i class="heatbar__seg heatbar__seg--5"></i>
+            </span>
+            <span>低 → 高</span>
+            <span class="twin-legend__note">体块上的数字为当前热度指数</span>
+          </div>
+
+          <div class="twin-legend" id="legendSent" hidden>
+            <span>负面占比</span>
+            <span class="sentbar" aria-hidden="true">
+              <i class="sentbar__seg sentbar__seg--1"></i>
+              <i class="sentbar__seg sentbar__seg--2"></i>
+              <i class="sentbar__seg sentbar__seg--3"></i>
+              <i class="sentbar__seg sentbar__seg--4"></i>
+            </span>
+            <span>低 → 高</span>
+            <span class="twin-legend__note">体块上的数字为负面占比</span>
+            <span class="twin-legend__sent">
+              <span><i class="dotkey dotkey--positive"></i> 正向</span>
+              <span><i class="dotkey dotkey--neutral"></i> 中性</span>
+              <span><i class="dotkey dotkey--negative"></i> 负面</span>
+            </span>
+          </div>
+
+          <div class="twin-rail" id="zoneRail"></div>
+
+          <div class="twin-timeline">
+            <button class="btn btn--sm btn--ghost" id="playBtn" type="button">播放</button>
+            <div class="twin-timeline__track">
+              <div class="twin-marks" id="timeMarks"></div>
+              <input type="range" id="timeSlider" min="0" max="23" value="23" step="1" aria-label="时间轴回放">
+            </div>
+            <span class="twin-timeline__label" id="timeLabel">实时</span>
+            <button class="btn btn--sm btn--ghost" id="liveBtn" type="button">回到实时</button>
+          </div>
+          <p class="twin-bucketmeta" id="bucketMeta"></p>
+        </section>
+
+        <aside class="panel twin-panel" id="twinPanel" aria-live="polite">
+          <div class="twin-panel__head">
+            <div>
+              <h2 id="zoneName">宿舍区</h2>
+              <p class="twin-panel__sub" id="zoneMeta">最近更新 —</p>
+            </div>
+            <span class="twin-rank" id="zoneRank">#1</span>
+          </div>
+
+          <div class="twin-alert" id="zoneAlert" hidden></div>
+
+          <div class="twin-metrics">
+            <div class="twin-metric">
+              <span>热度指数</span>
+              <strong id="zoneHeat">—</strong><em>/100</em>
+            </div>
+            <div class="twin-metric">
+              <span>讨论量</span>
+              <strong id="zonePosts">—</strong><em>条</em>
+            </div>
+            <div class="twin-metric">
+              <span>负面占比</span>
+              <strong id="zoneNeg">—</strong><em id="zoneNegHint"></em>
+            </div>
+          </div>
+
+          <div class="sentimentbar twin-sentbar" id="zoneSentBar"></div>
+          <p class="twin-senttext" id="zoneSentText">正 0 / 中 0 / 负 0</p>
+
+          <div class="twin-spark" id="zoneSpark"></div>
+          <p class="twin-spark__cap" id="sparkCap">窗口内热度曲线 · 圆点为当前时间片</p>
+
+          <dl class="twin-facts">
+            <div><dt>环比上一窗口</dt><dd id="zoneDelta">—</dd></div>
+            <div><dt>活跃时间片</dt><dd id="zoneActive">—</dd></div>
+            <div><dt>首次出现</dt><dd id="zoneFirst">—</dd></div>
+            <div><dt>进入前二</dt><dd id="zoneListed">—</dd></div>
+            <div><dt>热度峰值</dt><dd id="zonePeak">—</dd></div>
+            <div><dt>当前热点</dt><dd id="zoneHot">—</dd></div>
+          </dl>
+
+          <div class="twin-actions">
+            <button class="btn btn--primary btn--sm" id="projectBtn" type="button">态势推演</button>
+            <button class="btn btn--ghost btn--sm" id="zonePostsBtn" type="button">查看该区动态</button>
+          </div>
+
+          <div class="twin-projection" id="projection" hidden></div>
+
+          <ol class="twin-postlist" id="zonePostList" hidden></ol>
+          <p class="twin-replayhint" id="replayHint" hidden>回放模式展示该时间片的聚合数据，切换回实时后可查看动态明细与态势推演。</p>
+        </aside>
+      </div>
+
+      <div class="twin-bottom">
+        <section class="panel">
+          <div class="panel__head">
+            <h2>实时事件流</h2>
+            <span id="eventMeta">按互动热度排序</span>
+          </div>
+          <ol class="twin-events" id="eventStream"></ol>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>全局预警</h2>
+            <span id="alertMeta">0 条</span>
+          </div>
+          <div class="twin-alertlist" id="alertList"></div>
+        </section>
+      </div>
+
+      <p class="dashfoot" id="twinFoot">热度按窗口内加权互动量归一化：发布 3、评论 3、点赞 1、转发 5；30 分钟窗口额外按 30 分钟半衰期衰减。环比对比的是前一个等长窗口，沙盘只读取聚合结果，不反向影响内容排序。</p>
+    </main>
+  </section>
+
+  <!-- ================= 知识库问答 ================= -->
+  <section class="view" data-view="kb" hidden>
+    <main class="shell shell--wide">
+      <section class="pagehead">
+        <p class="pagehead__kicker">模块 7 · 本地知识库与 LLM</p>
+        <h1>校园办事指南，问一句就有答案</h1>
+        <p class="pagehead__sub">知识库文档放在 ai/kb 目录，Python 服务用 BM25 检索相关片段；配置了 OpenAI 兼容的大模型时由 LLM 依据片段生成回答，未配置或不可达时自动降级为抽取式回答，引用始终可追溯到原文。</p>
+      </section>
+
+      <div class="kb-grid">
+        <section class="panel kb-ask">
+          <div class="panel__head">
+            <h2>向知识库提问</h2>
+            <span class="kb-mode" id="kbMode">检测中</span>
+          </div>
+
+          <form class="kb-form" id="kbForm">
+            <textarea id="kbInput" rows="2" maxlength="200" placeholder="例如：宿舍热水几点供应？图书馆可以预约座位吗？"></textarea>
+            <div class="kb-formbar">
+              <span class="counter" id="kbCounter">0 / 200</span>
+              <button class="btn btn--primary" id="kbAskBtn" type="submit">提问</button>
+            </div>
+          </form>
+
+          <div class="kb-samples" id="kbSamples"></div>
+
+          <article class="kb-answer" id="kbAnswer">
+            <p class="kb-empty">输入问题后，答案会显示在这里，并附上引用的知识库条目。</p>
+          </article>
+
+          <ol class="kb-citations" id="kbCitations"></ol>
+        </section>
+
+        <aside class="panel kb-side">
+          <div class="panel__head">
+            <h2>知识库状态</h2>
+            <span id="kbBuiltAt"></span>
+          </div>
+          <div class="statrow statrow--inline" id="kbStats"></div>
+          <p class="panel__note" id="kbLlmNote">正在读取知识库索引……</p>
+          <div class="kb-docs" id="kbDocs"></div>
+        </aside>
+      </div>
+
+      <p class="dashfoot">检索为纯标准库实现：中文按二元组切词，BM25（k1=1.5，b=0.75）排序；文档改动后重启服务即可重建索引，回答中的编号与右侧引用一一对应。</p>
+    </main>
+  </section>
+
+  <div class="drawer" id="commentDrawer" hidden>
+    <div class="drawer__mask" id="drawerMask"></div>
+    <aside class="drawer__panel" role="dialog" aria-modal="true" aria-label="评论">
+      <header class="drawer__head">
+        <div>
+          <h2>评论</h2>
+          <p class="drawer__sub" id="drawerMeta"></p>
+        </div>
+        <button class="drawer__close" id="drawerClose" type="button" aria-label="关闭评论">×</button>
+      </header>
+      <p class="drawer__post" id="drawerPost"></p>
+      <div class="drawer__list" id="commentList"></div>
+      <form class="drawer__form" id="commentForm">
+        <textarea id="commentInput" rows="2" maxlength="300" placeholder="登录后参与讨论，评论会经过规则引擎检测……"></textarea>
+        <div class="drawer__formbar">
+          <span class="counter" id="commentCounter">0 / 300</span>
+          <button class="btn btn--primary btn--sm" id="commentSubmit" type="submit">发表</button>
+        </div>
+      </form>
+    </aside>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/router.js" defer></script>
+</body>
+</html>

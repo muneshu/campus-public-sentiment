@@ -1,0 +1,36 @@
+# 依赖与构建产物
+node_modules/
+*.obj
+*.o
+*.exe
+campus-circle/engine/bin/
+
+# 运行时数据与密钥（禁止入库）
+campus-circle/data/*.db
+campus-circle/data/*.db-*
+campus-circle/data/secret.key
+campus-circle/llm.key
+*.key
+
+# 实验报告：含姓名学号，仅本地保存
+软件工程A实验*报告*.docx
+*.原始备份.docx
+~$*
+
+# 自动生成/临时产物
+.superpowers/
+.screenshots/
+.trae/
+.trae-html-share-packages/
+*.zip
+*.tmp
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Python 缓存
+__pycache__/
+*.pyc
