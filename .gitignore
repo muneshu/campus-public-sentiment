@@ -17,6 +17,9 @@ campus-circle/llm.key
 *.原始备份.docx
 ~$*
 
+# 设计说明书封面含姓名学号，仅本地保存
+软件设计/数字孪生模块-软件设计说明书.docx
+
 # 自动生成/临时产物
 .superpowers/
 .screenshots/

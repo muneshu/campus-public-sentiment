@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 技术栈与开发约定
+    url: https://github.com/muneshu/campus-public-sentiment/blob/main/docs/技术栈.md
+    about: 提出改动前先确认技术栈定稿与不可擅改的技术约定
