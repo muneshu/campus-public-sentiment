@@ -1,11 +1,20 @@
 # 依赖与构建产物
 node_modules/
+*.exe
 *.obj
 *.o
-*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
 campus-circle/engine/bin/
 
+# Java 编译产物
+*.class
+out/
+
 # 运行时数据与密钥（禁止入库）
+data/
 campus-circle/data/*.db
 campus-circle/data/*.db-*
 campus-circle/data/secret.key
@@ -27,6 +36,7 @@ campus-circle/llm.key
 .trae-html-share-packages/
 *.zip
 *.tmp
+*.log
 
 # 编辑器与系统
 .vscode/
