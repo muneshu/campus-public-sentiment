@@ -271,39 +271,57 @@ const badLogin = await call('POST', '/api/auth/login', { studentNo: 'abc', name:
 check('非法学号被拒绝', badLogin.status === 400);
 
 const twin = await call('GET', '/api/twin/overview?window=24h');
-check('孪生总览可用', twin.status === 200 && twin.data.zones?.length === 5 && twin.data.timeline?.length === 24,
+check('孪生总览可用（51 楼栋）', twin.status === 200 && twin.data.zones?.length === 51 && twin.data.timeline?.length === 24,
   `zones=${twin.data.zones?.length} buckets=${twin.data.timeline?.length}`);
 
 const twinHeats = twin.data.zones?.map((zone) => zone.heat) || [];
-check('孪生热度归一化', twinHeats.length === 5 && twinHeats.every((heat) => heat >= 0 && heat <= 100) && Math.max(...twinHeats) === 100,
-  `heat=${twinHeats.join('/')}`);
+check('孪生热度落在 0–100 且非全零', twinHeats.length === 51 &&
+  twinHeats.every((heat) => Number.isFinite(heat) && heat >= 0 && heat <= 100) && Math.max(...twinHeats) > 0,
+  `min=${Math.min(...twinHeats)} max=${Math.max(...twinHeats)}`);
 
-const twinBucketsOk = twin.data.timeline?.every((bucket) => Object.keys(bucket.zones).length === 5);
-check('孪生时间轴按区块分片', twinBucketsOk === true && twin.data.timeline[0].label.length > 0,
+check('孪生楼栋几何与分类完整', twin.data.zones?.every((zone) =>
+  zone.polygon?.length >= 3 && zone.geoPolygon?.length >= 3 &&
+  zone.center && Array.isArray(zone.geoCenter) && zone.category && zone.kind),
+  `sample=${twin.data.zones?.[0]?.name} center=${JSON.stringify(twin.data.zones?.[0]?.center)}`);
+
+const twinBucketsOk = twin.data.timeline?.every((bucket) => Object.keys(bucket.zones).length === 51);
+check('孪生时间轴按楼栋分片', twinBucketsOk === true && twin.data.timeline[0].label.length > 0,
   `first=${twin.data.timeline?.[0]?.label} last=${twin.data.timeline?.at(-1)?.label}`);
 
 const twinFallback = await call('GET', '/api/twin/overview?window=bad');
 check('孪生非法窗口回退 24h', twinFallback.status === 200 && twinFallback.data.window === '24h');
 
 const twinWeek = await call('GET', '/api/twin/overview?window=7d');
-check('孪生支持 7 天窗口', twinWeek.status === 200 && twinWeek.data.timeline?.length === 7);
+check('孪生支持 7 天窗口', twinWeek.status === 200 && twinWeek.data.timeline?.length === 7 &&
+  twinWeek.data.timeline?.every((bucket) => Object.keys(bucket.zones).length === 51));
 
-const twinZone = await call('GET', '/api/twin/zones/dorm?window=24h');
+const twinZone = await call('GET', '/api/twin/zones/dorm-songyuan?window=24h');
 const twinProjection = twinZone.data.zone?.projection;
-check('孪生区块下钻', twinZone.status === 200 && twinZone.data.zone?.id === 'dorm' &&
-  twinZone.data.zone.trend?.length === 24 && Array.isArray(twinZone.data.posts),
-  `posts=${twinZone.data.posts?.length} heat=${twinZone.data.zone?.heat}`);
+check('孪生楼栋下钻与推演留痕', twinZone.status === 200 && twinZone.data.zone?.id === 'dorm-songyuan' &&
+  twinZone.data.zone.trend?.length === 24 && Array.isArray(twinZone.data.posts) &&
+  Array.isArray(twinZone.data.projectionHistory) && twinZone.data.projectionHistory.length > 0,
+  `posts=${twinZone.data.posts?.length} heat=${twinZone.data.zone?.heat} history=${twinZone.data.projectionHistory?.length}`);
 
-check('孪生态势推演区间有效', Boolean(twinProjection) &&
-  twinProjection.low <= twinProjection.high &&
-  twinProjection.high <= 100 &&
-  ['high', 'medium', 'cool', 'stable'].includes(twinProjection.level),
-  `${twinProjection?.low}—${twinProjection?.high} ${twinProjection?.level}`);
+check('孪生态势推演 trend-v2 区间有效', Boolean(twinProjection) &&
+  twinProjection.modelVersion === 'trend-v2' &&
+  twinProjection.estimated === true &&
+  twinProjection.low <= twinProjection.expected && twinProjection.expected <= twinProjection.high &&
+  twinProjection.low >= 0 && twinProjection.high <= 100 &&
+  ['heating', 'rising', 'stable', 'cooling'].includes(twinProjection.level) &&
+  Array.isArray(twinProjection.trajectory) && twinProjection.trajectory.length >= 3 &&
+  Array.isArray(twinProjection.drivers) && twinProjection.drivers.length >= 4 &&
+  Number.isFinite(twinProjection.confidence),
+  `${twinProjection?.current}→${twinProjection?.expected} ${twinProjection?.low}—${twinProjection?.high} ${twinProjection?.level} conf=${twinProjection?.confidence}`);
+
+const twinLegacy = await call('GET', '/api/twin/zones/dorm?window=24h');
+check('孪生旧五区标识兼容映射', twinLegacy.status === 200 && twinLegacy.data.zone?.id === 'dorm-songyuan',
+  `id=${twinLegacy.data.zone?.id}`);
 
 const twinDelta = twin.data.summary?.delta;
-check('孪生环比与峰值统计', (twinDelta === null || Number.isFinite(twinDelta)) &&
-  Boolean(twin.data.summary?.peak?.label) && Number.isFinite(twin.data.summary?.peak?.heat),
-  `delta=${twinDelta} peak=${twin.data.summary?.peak?.label}/${twin.data.summary?.peak?.heat}`);
+check('孪生环比、峰值与数据源统计', (twinDelta === null || Number.isFinite(twinDelta)) &&
+  Boolean(twin.data.summary?.peak?.label) && Number.isFinite(twin.data.summary?.peak?.heat) &&
+  twin.data.summary?.livePosts + twin.data.summary?.samplePosts === twin.data.summary?.posts,
+  `delta=${twinDelta} peak=${twin.data.summary?.peak?.label}/${twin.data.summary?.peak?.heat} live=${twin.data.summary?.livePosts}`);
 
 check('孪生事件流按热度排序', Array.isArray(twin.data.events) && twin.data.events.length > 0 &&
   twin.data.events.every((item) => item.zoneId && item.zoneName && item.content) &&
@@ -318,7 +336,7 @@ check('孪生全局预警结构', Array.isArray(twin.data.alerts) && twin.data.a
   twin.data.alerts.every((alert) => alert.zoneId && alert.zoneName && alert.title),
   `alerts=${twin.data.alerts?.length}`);
 
-check('孪生区块环比与活跃片', Number.isFinite(twin.data.zones?.[0]?.avgHeat) &&
+check('孪生楼栋环比与活跃片', Number.isFinite(twin.data.zones?.[0]?.avgHeat) &&
   typeof twin.data.zones?.[0]?.activeBuckets === 'number' &&
   'delta' in (twin.data.zones?.[0] || {}),
   `avg=${twin.data.zones?.[0]?.avgHeat} buckets=${twin.data.zones?.[0]?.activeBuckets}`);

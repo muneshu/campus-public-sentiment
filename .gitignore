@@ -8,6 +8,7 @@ campus-circle/engine/bin/
 # 运行时数据与密钥（禁止入库）
 campus-circle/data/*.db
 campus-circle/data/*.db-*
+campus-circle/data/*.jsonl
 campus-circle/data/secret.key
 campus-circle/llm.key
 *.key
@@ -19,6 +20,9 @@ campus-circle/llm.key
 
 # 设计说明书封面含姓名学号，仅本地保存
 软件设计/数字孪生模块-软件设计说明书.docx
+
+# 孪生子系统为独立仓库，父仓库忽略
+twin-subsystem/
 
 # 自动生成/临时产物
 .superpowers/
