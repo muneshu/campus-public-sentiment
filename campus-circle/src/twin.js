@@ -64,7 +64,7 @@ function previousTotals(windowKey) {
     .prepare(
       `SELECT zone, like_count, comment_count, share_count
        FROM posts
-       WHERE status != 'rejected' AND created_at >= ? AND created_at < ?`
+       WHERE status = 'published' AND created_at >= ? AND created_at < ?`
     )
     .all(new Date(currentStart - cfg.buckets * bucketMs).toISOString(), new Date(currentStart).toISOString());
 
@@ -207,7 +207,7 @@ export function buildTwinOverview(windowKey) {
     .prepare(
       `SELECT id, content, zone, like_count, comment_count, share_count, emotion, ai_topic, risk_level, status, created_at
        FROM posts
-       WHERE status != 'rejected' AND created_at >= ?
+       WHERE status = 'published' AND created_at >= ?
        ORDER BY created_at DESC
        LIMIT 500`
     )
@@ -428,7 +428,7 @@ export function getTwinZone(idOrName, windowKey) {
     .prepare(
       `SELECT id, content, like_count, comment_count, share_count, emotion, ai_topic, risk_level, status, created_at
        FROM posts
-       WHERE status != 'rejected' AND zone = ? AND created_at >= ?
+       WHERE status = 'published' AND zone = ? AND created_at >= ?
        ORDER BY created_at ASC
        LIMIT 200`
     )
