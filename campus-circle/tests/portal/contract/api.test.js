@@ -300,6 +300,7 @@ test('Portal HTTP 全链路契约与安全边界', async (t) => {
     assert.equal((await request(null, 'GET', `/api/posts/${postId}/comments`, { origin: false })).status, 404);
     const twin = await request(null, 'GET', '/api/twin/overview?window=24h', { origin: false });
     assert.equal(twin.status, 200);
+    assert.equal(twin.body.summary.livePosts, 0);
     assert.equal(twin.body.events.some((item) => item.id === postId), false);
   });
 

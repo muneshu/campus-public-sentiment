@@ -9,7 +9,7 @@ process.env.PORTAL_DB_PATH = join(directory, 'isolated.db');
 const { db } = await import('../../../src/db.js');
 const { EngineAdapter } = await import('../../../src/modules/portal/adapters/engine.js');
 const { getPortalRankings, invalidatePortalRankings } = await import('../../../src/modules/portal/services/rankings.js');
-const { buildTwinOverview, getTwinZone } = await import('../../../src/twin.js');
+const { buildTwinOverview } = await import('../../../src/twin.js');
 db.exec('DELETE FROM likes; DELETE FROM comments; DELETE FROM posts; DELETE FROM users;');
 const now = new Date().toISOString();
 const userId = Number(db.prepare("INSERT INTO users (student_no, name, created_at, updated_at) VALUES ('8100000001', '榜单用户', ?, ?)")
@@ -28,13 +28,10 @@ test.after(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-test('伙伴数字孪生只统计已公开动态', () => {
+test('伙伴数字孪生只统计已公开实时动态并保留演示样本', () => {
   const overview = buildTwinOverview('24h');
-  assert.equal(overview.summary.posts, 1);
-  assert.deepEqual(overview.events.map((event) => event.content), ['图书馆学习互助']);
-  const zone = getTwinZone('library', '24h');
-  assert.equal(zone.summary.posts, 1);
-  assert.deepEqual(zone.posts.map((post) => post.content), ['图书馆学习互助']);
+  assert.equal(overview.summary.livePosts, 1);
+  assert.equal(overview.summary.samplePosts > 0, true);
 });
 
 test('热榜构建期间发生写入时不会缓存旧结果', async () => {

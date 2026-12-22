@@ -1,412 +1,612 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { db } from './db.js';
 import { engineStatus } from './engine.js';
 import { aiStatus } from './ai.js';
+import { TWIN_ZONES, TWIN_ZONE_COUNT, findTwinZone } from './twin-zones.js';
+import {
+  BEHAVIOR_WEIGHT,
+  NEGATIVE_RATIO_THRESHOLD,
+  computeHeat,
+  rawWeight,
+  decay,
+  buildPoints,
+  hotspotTopic,
+  checkAlerts,
+  project,
+  heatBand,
+  PROJECTION_LEVEL_TEXT,
+  PROJECTION_MODEL_VERSION
+} from './twin-domain.js';
+import { buildSeedDataset } from './twin-seed.js';
+
+export { TWIN_ZONES, TWIN_ZONE_COUNT };
 
 const WINDOWS = {
-  '30m': { ms: 30 * 60 * 1000, buckets: 6, label: '30 分钟', horizon: '未来 30 / 60 分钟' },
-  '24h': { ms: 24 * 3600 * 1000, buckets: 24, label: '24 小时', horizon: '未来 30 / 60 分钟' },
-  '7d': { ms: 7 * 24 * 3600 * 1000, buckets: 7, label: '7 天', horizon: '未来 1 / 2 天' }
+  '30m': {
+    ms: 30 * 60 * 1000,
+    buckets: 6,
+    label: '30 分钟',
+    bucketMinutes: 5,
+    horizons: [30, 60],
+    horizonLabels: ['未来 30 分钟', '未来 60 分钟']
+  },
+  '24h': {
+    ms: 24 * 3600 * 1000,
+    buckets: 24,
+    label: '24 小时',
+    bucketMinutes: 60,
+    horizons: [30, 60],
+    horizonLabels: ['未来 30 分钟', '未来 60 分钟']
+  },
+  '7d': {
+    ms: 7 * 24 * 3600 * 1000,
+    buckets: 7,
+    label: '7 天',
+    bucketMinutes: 1440,
+    horizons: [1440, 2880],
+    horizonLabels: ['未来 24 小时', '未来 48 小时']
+  }
 };
 
 export const TWIN_WINDOWS = Object.keys(WINDOWS);
 export const normalizeTwinWindow = (value) => (value in WINDOWS ? value : '24h');
 
-export const TWIN_ZONES = [
-  { id: 'dorm', name: '宿舍区', short: '宿舍' },
-  { id: 'teach', name: '教学楼 A', short: '教学' },
-  { id: 'library', name: '图书馆', short: '图书馆' },
-  { id: 'canteen', name: '第三食堂', short: '食堂' },
-  { id: 'field', name: '操场', short: '操场' }
-];
-
-const ZONE_BY_NAME = new Map(TWIN_ZONES.map((zone) => [zone.name, zone]));
-const ZONE_BY_ID = new Map(TWIN_ZONES.map((zone) => [zone.id, zone]));
+const SEED_TTL_MS = 60 * 1000;
+const GROWTH_WINDOW_MS = 30 * 60 * 1000;
+const MAX_EVENT_POSTS = 500;
+const DETAIL_POST_LIMIT = 12;
+const PROJECTION_LOG_LIMIT = 500;
+const PROJECTION_LOG_THROTTLE_MS = 60 * 1000;
+const DATA_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
+const PROJECTION_LOG_PATH = join(DATA_DIR, 'twin-projection-log.jsonl');
 
 const pad = (value) => String(value).padStart(2, '0');
 const pct = (value) => Math.round(value * 1000) / 10;
+const toIso = (ms) => (ms == null ? null : new Date(ms).toISOString());
+const truncate = (text, length) => {
+  const value = String(text ?? '');
+  return value.length > length ? `${value.slice(0, length)}…` : value;
+};
 
-const interactionWeight = (row) =>
-  3 + 3 * Number(row.comment_count || 0) + Number(row.like_count || 0) + 5 * Number(row.share_count || 0);
-
-function sentimentOf(row) {
-  return row.emotion === 'positive' || row.emotion === 'negative' ? row.emotion : 'neutral';
-}
-
-function labelFor(stamp, windowKey) {
-  const date = new Date(stamp);
-  if (windowKey === '7d') return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-  if (windowKey === '24h') return `${pad(date.getHours())}:00`;
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function alignCurrentStart(now, windowKey) {
-  if (windowKey === '30m') {
-    const step = 5 * 60 * 1000;
-    return Math.floor(now / step) * step;
-  }
-  const date = new Date(now);
-  if (windowKey === '24h') date.setMinutes(0, 0, 0);
-  else date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
-
-function windowStart(now, windowKey) {
-  const cfg = WINDOWS[windowKey];
-  const bucketMs = cfg.ms / cfg.buckets;
-  return alignCurrentStart(now, windowKey) - (cfg.buckets - 1) * bucketMs;
-}
-
-function previousTotals(windowKey) {
-  const cfg = WINDOWS[windowKey];
-  const bucketMs = cfg.ms / cfg.buckets;
-  const currentStart = windowStart(Date.now(), windowKey);
-  const rows = db
-    .prepare(
-      `SELECT zone, like_count, comment_count, share_count
-       FROM posts
-       WHERE status = 'published' AND created_at >= ? AND created_at < ?`
-    )
-    .all(new Date(currentStart - cfg.buckets * bucketMs).toISOString(), new Date(currentStart).toISOString());
-
-  const totals = new Map(TWIN_ZONES.map((zone) => [zone.id, 0]));
-  rows.forEach((row) => {
-    const zone = ZONE_BY_NAME.get(row.zone);
-    if (!zone) return;
-    totals.set(zone.id, totals.get(zone.id) + interactionWeight(row));
-  });
-  return totals;
-}
+const toApiSentiment = (label) => (label === 'pos' ? 'positive' : label === 'neg' ? 'negative' : 'neutral');
 
 function deltaPct(current, previous) {
   if (previous <= 0) return current > 0 ? null : 0;
   return Math.round(((current - previous) / previous) * 100);
 }
 
-function emptyZoneBucket() {
-  return { posts: 0, weight: 0, sentiment: { positive: 0, neutral: 0, negative: 0 } };
+function labelFor(stamp, windowKey) {
+  const date = new Date(stamp);
+  if (windowKey === '7d') return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function dotOffset(id) {
-  const fx = Math.abs(Math.sin(id * 12.9898) * 43758.5453) % 1;
-  const fy = Math.abs(Math.sin(id * 78.233) * 12345.6789) % 1;
-  return { x: 0.22 + fx * 0.56, y: 0.26 + fy * 0.48 };
-}
-
-function adviceFor(zone, hotspot) {
-  const topic = hotspot?.topic || '';
-  if (topic === '后勤报修' || ['dorm', 'library', 'teach'].includes(zone.id)) {
-    return '建议联系后勤确认恢复时间与处理进度';
-  }
-  if (zone.id === 'canteen') return '建议核对菜品价格与分量反馈，给出统一说明';
-  if (zone.id === 'field') return '建议关注夜间活动秩序与场地安全';
-  return '建议安排专人跟进高互动动态';
-}
-
-function bucketRank(bucket, zoneId) {
-  const order = TWIN_ZONES.map((zone) => ({
-    id: zone.id,
-    heat: bucket.zones[zone.id]?.heat || 0
-  })).sort((a, b) => b.heat - a.heat);
-  return order.findIndex((item) => item.id === zoneId) + 1;
-}
-
-function project(trend, currentHeat, windowKey, negativeRatio) {
+function bucketBounds(windowKey, now) {
   const cfg = WINDOWS[windowKey];
-  const recent = trend.slice(-6).map((item) => item.heat);
-  const count = recent.length;
-  let slope = 0;
-
-  if (count >= 2) {
-    const meanX = (count - 1) / 2;
-    const meanY = recent.reduce((sum, value) => sum + value, 0) / count;
-    let numerator = 0;
-    let denominator = 0;
-    recent.forEach((value, index) => {
-      numerator += (index - meanX) * (value - meanY);
-      denominator += (index - meanX) ** 2;
-    });
-    slope = denominator ? numerator / denominator : 0;
+  const size = cfg.ms / cfg.buckets;
+  const start = now - cfg.ms;
+  const bounds = [];
+  for (let index = 0; index < cfg.buckets; index += 1) {
+    const begin = start + index * size;
+    const end = index === cfg.buckets - 1 ? now : begin + size;
+    bounds.push({ start: begin, end });
   }
-
-  const steps30 = windowKey === '30m' ? 6 : windowKey === '24h' ? 0.5 : 1;
-  const steps60 = steps30 * 2;
-  const at30 = Math.max(0, Math.min(100, currentHeat + slope * steps30));
-  const at60 = Math.max(0, Math.min(100, currentHeat + slope * steps60));
-  const deltas = recent.slice(1).map((value, index) => value - recent[index]);
-  const variance = deltas.reduce((sum, value) => sum + value * value, 0) / Math.max(1, deltas.length);
-  const volatility = Math.max(4, Math.round(Math.sqrt(variance)));
-  const low = Math.max(0, Math.round(Math.min(at30, at60) - volatility));
-  const high = Math.min(100, Math.round(Math.max(at30, at60) + volatility));
-
-  let level = 'stable';
-  let title = '热度趋于平稳';
-  let advice = '按常规节奏处理';
-  if (high > 85 && negativeRatio > 0.15) {
-    level = 'high';
-    title = '扩散风险较高';
-    advice = '通知对应部门，准备统一回应';
-  } else if (high >= 60) {
-    level = 'medium';
-    title = '热度可能继续上升';
-    advice = '持续观察，30 分钟后复看';
-  } else if (low < currentHeat - 10) {
-    level = 'cool';
-    title = '热度正在回落';
-    advice = '转入常规回应，整理复盘';
-  }
-
-  return {
-    current: currentHeat,
-    low,
-    high,
-    level,
-    title,
-    advice,
-    slope: Number(slope.toFixed(2)),
-    horizon: cfg.horizon,
-    estimated: true
-  };
+  return bounds;
 }
 
-export function buildTwinOverview(windowKey) {
-  const cfg = WINDOWS[windowKey];
-  const now = Date.now();
-  const bucketMs = cfg.ms / cfg.buckets;
-  const start = windowStart(now, windowKey);
-  const previous = previousTotals(windowKey);
+function bucketIndexFor(stamp, rangeStart, size, count) {
+  return Math.min(count - 1, Math.max(0, Math.floor((stamp - rangeStart) / size)));
+}
 
-  const timeline = Array.from({ length: cfg.buckets }, (_, index) => {
-    const stamp = start + index * bucketMs;
-    return {
-      index,
-      label: labelFor(stamp, windowKey),
-      start: new Date(stamp).toISOString(),
-      end: new Date(stamp + bucketMs).toISOString(),
-      total: 0,
-      negative: 0,
-      zones: Object.fromEntries(TWIN_ZONES.map((zone) => [zone.id, emptyZoneBucket()]))
-    };
-  });
+function growthRateOf(events, now) {
+  const current = rawWeight(events, now - GROWTH_WINDOW_MS, now);
+  const previous = rawWeight(events, now - 2 * GROWTH_WINDOW_MS, now - GROWTH_WINDOW_MS);
+  if (previous <= 0) return current > 0 ? 9.99 : 1;
+  return Number((current / previous).toFixed(2));
+}
 
-  const aggregates = new Map(
-    TWIN_ZONES.map((zone) => [
-      zone.id,
-      {
-        posts: 0,
-        likes: 0,
-        comments: 0,
-        shares: 0,
-        weight: 0,
-        sentiment: { positive: 0, neutral: 0, negative: 0 },
-        items: []
-      }
-    ])
-  );
+/* ---------- 数据源：楼栋级演示样本 + 全局实时动态 ---------- */
 
+let seedCache = { at: 0, dataset: null };
+
+function getSeedDataset(now) {
+  if (!seedCache.dataset || now < seedCache.at || now - seedCache.at > SEED_TTL_MS) {
+    seedCache = { at: now, dataset: buildSeedDataset(now) };
+  }
+  return seedCache.dataset;
+}
+
+function timestampOf(value) {
+  const ms = new Date(value).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** 读取全局实时动态，按代表楼栋映射到楼栋级区块，并把发布/评论/点赞/转发拆成行为事件 */
+function loadLiveDataset() {
   const rows = db
     .prepare(
-      `SELECT id, content, zone, like_count, comment_count, share_count, emotion, ai_topic, risk_level, status, created_at
+      `SELECT id, content, zone, like_count, comment_count, share_count, emotion, ai_topic, created_at
        FROM posts
-       WHERE status = 'published' AND created_at >= ?
+       WHERE status = 'published'
        ORDER BY created_at DESC
-       LIMIT 500`
+       LIMIT ?`
     )
-    .all(new Date(start).toISOString());
+    .all(MAX_EVENT_POSTS);
 
-  rows.forEach((row) => {
-    const zone = ZONE_BY_NAME.get(row.zone);
-    if (!zone) return;
+  const likeRows = db.prepare('SELECT post_id, created_at FROM likes').all();
+  const commentRows = db.prepare("SELECT post_id, created_at FROM comments WHERE status = 'published'").all();
+  const likeTimes = new Map();
+  const commentTimes = new Map();
+  for (const row of likeRows) {
+    const at = timestampOf(row.created_at);
+    if (at == null) continue;
+    const list = likeTimes.get(row.post_id) || [];
+    list.push(at);
+    likeTimes.set(row.post_id, list);
+  }
+  for (const row of commentRows) {
+    const at = timestampOf(row.created_at);
+    if (at == null) continue;
+    const list = commentTimes.get(row.post_id) || [];
+    list.push(at);
+    commentTimes.set(row.post_id, list);
+  }
 
-    const created = new Date(row.created_at).getTime();
-    const ageMinutes = Math.max(0, (now - created) / 60000);
-    const decay = windowKey === '30m' ? 0.5 ** (ageMinutes / 30) : 1;
-    const weight = interactionWeight(row) * decay;
-    const sentiment = sentimentOf(row);
-
-    const aggregate = aggregates.get(zone.id);
-    aggregate.posts += 1;
-    aggregate.likes += Number(row.like_count || 0);
-    aggregate.comments += Number(row.comment_count || 0);
-    aggregate.shares += Number(row.share_count || 0);
-    aggregate.weight += weight;
-    aggregate.sentiment[sentiment] += 1;
-    aggregate.items.push({ row, weight, sentiment });
-
-    const bucketIndex = Math.min(
-      cfg.buckets - 1,
-      Math.max(0, Math.floor((created - start) / bucketMs))
-    );
-    const bucket = timeline[bucketIndex];
-    bucket.total += 1;
-    if (sentiment === 'negative') bucket.negative += 1;
-    const zoneBucket = bucket.zones[zone.id];
-    zoneBucket.posts += 1;
-    zoneBucket.weight += weight;
-    zoneBucket.sentiment[sentiment] += 1;
-  });
-
-  timeline.forEach((bucket) => {
-    const maxWeight = Math.max(
-      0,
-      ...TWIN_ZONES.map((zone) => bucket.zones[zone.id]?.weight || 0)
-    );
-    TWIN_ZONES.forEach((zone) => {
-      const zoneBucket = bucket.zones[zone.id];
-      bucket.zones[zone.id] = {
-        posts: zoneBucket.posts,
-        heat: maxWeight > 0 ? Math.round((zoneBucket.weight / maxWeight) * 100) : 0,
-        positive: zoneBucket.sentiment.positive,
-        neutral: zoneBucket.sentiment.neutral,
-        negative: zoneBucket.sentiment.negative
-      };
+  const posts = [];
+  const events = [];
+  for (const row of rows) {
+    const zone = findTwinZone(row.zone);
+    if (!zone) continue;
+    const createdAt = timestampOf(row.created_at);
+    if (createdAt == null) continue;
+    const sentiment = row.emotion === 'positive' ? 'pos' : row.emotion === 'negative' ? 'neg' : 'neu';
+    const likeCount = Number(row.like_count || 0);
+    const commentCount = Number(row.comment_count || 0);
+    const shareCount = Number(row.share_count || 0);
+    posts.push({
+      id: row.id,
+      zoneId: zone.id,
+      content: row.content,
+      topic: row.ai_topic || '校园动态',
+      sentiment,
+      createdAt,
+      likeCount,
+      commentCount,
+      shareCount,
+      source: 'live'
     });
-  });
 
-  const maxWeight = Math.max(0, ...[...aggregates.values()].map((item) => item.weight));
+    events.push({ postId: row.id, zoneId: zone.id, type: 'publish', at: createdAt, count: 1 });
 
-  const zones = TWIN_ZONES.map((zone) => {
-    const aggregate = aggregates.get(zone.id);
-    const sentiment = aggregate.sentiment;
-    const negativeRatio = aggregate.posts ? sentiment.negative / aggregate.posts : 0;
-    const topItem = aggregate.items.slice().sort((a, b) => b.weight - a.weight)[0] || null;
+    const likeList = likeTimes.get(row.id) || [];
+    likeList.forEach((at) => events.push({ postId: row.id, zoneId: zone.id, type: 'like', at, count: 1 }));
+    const restLikes = Math.max(0, likeCount - likeList.length);
+    if (restLikes > 0) events.push({ postId: row.id, zoneId: zone.id, type: 'like', at: createdAt, count: restLikes });
 
-    const dots = aggregate.items
-      .slice()
-      .sort((a, b) => {
-        const aNeg = a.sentiment === 'negative' ? 1 : 0;
-        const bNeg = b.sentiment === 'negative' ? 1 : 0;
-        return bNeg - aNeg || b.weight - a.weight;
-      })
-      .slice(0, 6)
-      .map((item) => {
-        const position = dotOffset(item.row.id);
-        return {
-          postId: item.row.id,
-          sentiment: item.sentiment,
-          size: 3 + Math.min(3, Math.round(item.weight / 90)),
-          x: Number(position.x.toFixed(3)),
-          y: Number(position.y.toFixed(3))
-        };
-      });
+    const commentList = commentTimes.get(row.id) || [];
+    commentList.forEach((at) => events.push({ postId: row.id, zoneId: zone.id, type: 'comment', at, count: 1 }));
+    const restComments = Math.max(0, commentCount - commentList.length);
+    if (restComments > 0) {
+      events.push({ postId: row.id, zoneId: zone.id, type: 'comment', at: createdAt, count: restComments });
+    }
+    if (shareCount > 0) events.push({ postId: row.id, zoneId: zone.id, type: 'repost', at: createdAt, count: shareCount });
+  }
+  return { posts, events };
+}
 
-    return {
+function buildDataset(now) {
+  const seed = getSeedDataset(now);
+  const live = loadLiveDataset();
+  const posts = seed.posts.concat(live.posts);
+  const events = seed.events.concat(live.events);
+
+  const postsByZone = new Map();
+  const eventsByZone = new Map();
+  const eventsByPost = new Map();
+  for (const post of posts) {
+    const list = postsByZone.get(post.zoneId) || [];
+    list.push(post);
+    postsByZone.set(post.zoneId, list);
+  }
+  for (const list of postsByZone.values()) list.sort((a, b) => a.createdAt - b.createdAt);
+  for (const event of events) {
+    const zoneList = eventsByZone.get(event.zoneId) || [];
+    zoneList.push(event);
+    eventsByZone.set(event.zoneId, zoneList);
+    const postList = eventsByPost.get(event.postId) || [];
+    postList.push(event);
+    eventsByPost.set(event.postId, postList);
+  }
+  for (const list of eventsByZone.values()) list.sort((a, b) => a.at - b.at);
+
+  return { posts, events, postsByZone, eventsByZone, eventsByPost, livePosts: live.posts.length };
+}
+
+function postWeightOf(eventsByPost, postId, rangeStart, now) {
+  const events = eventsByPost.get(postId) || [];
+  let sum = 0;
+  for (const event of events) {
+    if (event.at < rangeStart || event.at > now) continue;
+    sum += (BEHAVIOR_WEIGHT[event.type] ?? 0) * (event.count ?? 1) * decay(event.at, now);
+  }
+  return sum;
+}
+
+/* ---------- 推演留痕 ---------- */
+
+let projectionRecords = null;
+
+function loadProjectionRecords() {
+  if (projectionRecords) return projectionRecords;
+  projectionRecords = [];
+  try {
+    if (existsSync(PROJECTION_LOG_PATH)) {
+      const lines = readFileSync(PROJECTION_LOG_PATH, 'utf8').split(/\r?\n/).filter(Boolean);
+      for (const line of lines.slice(-PROJECTION_LOG_LIMIT)) {
+        try {
+          projectionRecords.push(JSON.parse(line));
+        } catch {
+          // 忽略损坏行
+        }
+      }
+    }
+  } catch {
+    // 读取失败不影响主流程
+  }
+  return projectionRecords;
+}
+
+function latestProjectionFor(zoneId) {
+  const records = loadProjectionRecords();
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    if (records[index].zoneId === zoneId) return records[index];
+  }
+  return null;
+}
+
+function addProjectionRecord(payload) {
+  const records = loadProjectionRecords();
+  const recordedAtMs = Date.now();
+  const record = {
+    ...payload,
+    id: `proj-${randomUUID().slice(0, 8)}`,
+    recordedAt: new Date(recordedAtMs).toISOString(),
+    recordedAtMs
+  };
+  records.push(record);
+  if (records.length > PROJECTION_LOG_LIMIT) records.shift();
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    appendFileSync(PROJECTION_LOG_PATH, `${JSON.stringify(record)}\n`, 'utf8');
+  } catch {
+    // 写文件失败不阻塞推演返回
+  }
+  return record;
+}
+
+function projectionHistoryFor(zoneId, limit = 5) {
+  const records = loadProjectionRecords().filter((record) => record.zoneId === zoneId);
+  return records
+    .slice(-Math.max(1, limit))
+    .reverse()
+    .map((record) => ({
+      id: record.id,
+      zoneId: record.zoneId,
+      zoneName: record.zoneName,
+      horizon: record.horizon,
+      horizonLabel: record.horizonLabel,
+      current: record.current,
+      expected: record.expected,
+      low: record.low,
+      high: record.high,
+      level: record.level,
+      confidence: record.confidence,
+      confidenceLabel: record.confidenceLabel,
+      modelVersion: record.modelVersion,
+      recordedAt: record.recordedAt
+    }));
+}
+
+/* ---------- 总览聚合 ---------- */
+
+function buildOverviewInternal(windowKey) {
+  const cfg = WINDOWS[windowKey];
+  const now = Date.now();
+  const windowMs = cfg.ms;
+  const rangeStart = now - windowMs;
+  const size = cfg.ms / cfg.buckets;
+  const bounds = bucketBounds(windowKey, now);
+  const dataset = buildDataset(now);
+
+  const timeline = bounds.map((bound, index) => ({
+    index,
+    label: labelFor(bound.start, windowKey),
+    start: toIso(bound.start),
+    end: toIso(bound.end),
+    total: 0,
+    negative: 0,
+    alert: false,
+    hottestZoneId: null,
+    hottestZoneName: null,
+    topZoneIds: [],
+    zones: Object.fromEntries(
+      TWIN_ZONES.map((zone) => [
+        zone.id,
+        { posts: 0, weight: 0, pos: 0, neu: 0, neg: 0 }
+      ])
+    )
+  }));
+
+  let totalCurrentWeight = 0;
+  let totalPreviousWeight = 0;
+  let totalNegative = 0;
+  let livePostsInWindow = 0;
+
+  const zoneDrafts = [];
+
+  for (const zone of TWIN_ZONES) {
+    const events = dataset.eventsByZone.get(zone.id) || [];
+    const postsAll = dataset.postsByZone.get(zone.id) || [];
+    const { heat } = computeHeat(events, windowMs, now);
+    const previousWeight = rawWeight(events, rangeStart - windowMs, rangeStart);
+    const currentRawWeight = rawWeight(events, rangeStart, now);
+    totalCurrentWeight += currentRawWeight;
+    totalPreviousWeight += previousWeight;
+
+    const postsInWindow = [];
+    const sentiment = { positive: 0, neutral: 0, negative: 0 };
+    let likes = 0;
+    let comments = 0;
+    let shares = 0;
+    let topItem = null;
+
+    for (const post of postsAll) {
+      if (post.createdAt < rangeStart || post.createdAt > now) continue;
+      postsInWindow.push(post);
+      likes += post.likeCount || 0;
+      comments += post.commentCount || 0;
+      shares += post.shareCount || 0;
+      if (post.source === 'live') livePostsInWindow += 1;
+      if (post.sentiment === 'pos') sentiment.positive += 1;
+      else if (post.sentiment === 'neg') sentiment.negative += 1;
+      else sentiment.neutral += 1;
+
+      const weight = postWeightOf(dataset.eventsByPost, post.id, rangeStart, now);
+      if (!topItem || weight > topItem.weight || (weight === topItem.weight && post.createdAt > topItem.post.createdAt)) {
+        topItem = { post, weight };
+      }
+
+      const bucket = timeline[bucketIndexFor(post.createdAt, rangeStart, size, cfg.buckets)];
+      bucket.total += 1;
+      if (post.sentiment === 'neg') bucket.negative += 1;
+      const zoneBucket = bucket.zones[zone.id];
+      zoneBucket.posts += 1;
+      if (post.sentiment === 'pos') zoneBucket.pos += 1;
+      else if (post.sentiment === 'neg') zoneBucket.neg += 1;
+      else zoneBucket.neu += 1;
+    }
+
+    for (const event of events) {
+      if (event.at < rangeStart || event.at > now) continue;
+      const bucket = timeline[bucketIndexFor(event.at, rangeStart, size, cfg.buckets)];
+      bucket.zones[zone.id].weight += (BEHAVIOR_WEIGHT[event.type] ?? 0) * (event.count ?? 1);
+    }
+
+    const posts = postsInWindow.length;
+    const negativeRatio = posts ? sentiment.negative / posts : 0;
+    const hotTopic = hotspotTopic(postsInWindow, rangeStart, now + 1);
+    const points = buildPoints(zone.id, {
+      pos: sentiment.positive,
+      neu: sentiment.neutral,
+      neg: sentiment.negative
+    }).map((point) => ({ ...point, sentiment: toApiSentiment(point.sentiment) }));
+
+    zoneDrafts.push({
       id: zone.id,
+      zoneId: zone.id,
       name: zone.name,
       short: zone.short,
-      posts: aggregate.posts,
-      likes: aggregate.likes,
-      comments: aggregate.comments,
-      shares: aggregate.shares,
-      heat: maxWeight > 0 ? Math.round((aggregate.weight / maxWeight) * 100) : 0,
+      category: zone.category,
+      kind: zone.kind,
+      aliases: zone.aliases,
+      order: zone.order,
+      heatBaselineHint: zone.heatBaselineHint,
+      geoCenter: zone.geoCenter,
+      geoPolygon: zone.geoPolygon,
+      center: zone.center,
+      polygon: zone.polygon,
+      bbox: zone.bbox,
+      posts,
+      likes,
+      comments,
+      shares,
+      heat,
+      band: heatBand(heat),
       rank: 0,
-      delta: deltaPct(aggregate.weight, previous.get(zone.id) || 0),
-      activeBuckets: timeline.filter((bucket) => bucket.zones[zone.id].posts > 0).length,
-      avgHeat: Math.round(
-        timeline.reduce((sum, bucket) => sum + bucket.zones[zone.id].heat, 0) / timeline.length
-      ),
+      delta: deltaPct(currentRawWeight, previousWeight),
+      growthRate: growthRateOf(events, now),
+      activeBuckets: 0,
+      avgHeat: 0,
       sentiment,
       negativeRatio: Number(negativeRatio.toFixed(3)),
+      hotTopic,
       hotspot: topItem
         ? {
-            id: topItem.row.id,
-            content: topItem.row.content.slice(0, 48),
-            emotion: topItem.sentiment,
-            topic: topItem.row.ai_topic || '',
-            createdAt: topItem.row.created_at
+            id: topItem.post.id,
+            content: truncate(topItem.post.content, 48),
+            emotion: toApiSentiment(topItem.post.sentiment),
+            topic: topItem.post.topic || '校园动态',
+            createdAt: toIso(topItem.post.createdAt)
           }
         : null,
-      dots,
+      points,
       alert: null,
-      trend: timeline.map((bucket) => ({
-        label: bucket.label,
-        heat: bucket.zones[zone.id].heat,
-        posts: bucket.zones[zone.id].posts,
-        negative: bucket.zones[zone.id].negative
-      }))
-    };
-  });
-
-  zones
-    .slice()
-    .sort((a, b) => b.heat - a.heat)
-    .forEach((zone, index) => {
-      zone.rank = index + 1;
+      trend: []
     });
 
-  zones.forEach((zone) => {
-    if (zone.rank <= 2 && zone.posts >= 2 && zone.negativeRatio > 0.2) {
-      zone.alert = {
-        level: 'warn',
-        title: '负面情绪偏高',
-        text: `负面占比 ${pct(zone.negativeRatio)}%，热度排名第 ${zone.rank}`,
-        advice: adviceFor(zone, zone.hotspot)
-      };
+    totalNegative += sentiment.negative;
+  }
+
+  // 时间片内按最大区块归一化热度，并标记最热区块、前二与片内预警
+  for (const bucket of timeline) {
+    let maxWeight = 0;
+    for (const zone of TWIN_ZONES) {
+      const weight = bucket.zones[zone.id].weight;
+      if (weight > maxWeight) maxWeight = weight;
     }
+    const rows = [];
+    for (const zone of TWIN_ZONES) {
+      const raw = bucket.zones[zone.id];
+      const total = raw.posts;
+      const negativeRatio = total ? raw.neg / total : 0;
+      const heat = maxWeight > 0 ? Math.min(100, Math.round((raw.weight / maxWeight) * 100)) : 0;
+      bucket.zones[zone.id] = {
+        posts: total,
+        heat,
+        weight: Number(raw.weight.toFixed(2)),
+        positive: raw.pos,
+        neutral: raw.neu,
+        negative: raw.neg,
+        negativeRatio: Number(negativeRatio.toFixed(3))
+      };
+      rows.push({
+        zoneId: zone.id,
+        name: zone.name,
+        weight: raw.weight,
+        posts: total,
+        negativeRatio
+      });
+    }
+    rows.sort((a, b) => b.weight - a.weight || b.posts - a.posts);
+    const top = rows.filter((row) => row.weight > 0).slice(0, 2);
+    bucket.topZoneIds = top.map((row) => row.zoneId);
+    bucket.hottestZoneId = top[0]?.zoneId ?? null;
+    bucket.hottestZoneName = top[0]?.name ?? null;
+    bucket.alert = top.some((row) => row.posts >= 2 && row.negativeRatio > NEGATIVE_RATIO_THRESHOLD);
+  }
+
+  // 补全区块趋势、均值与活跃片
+  for (const zone of zoneDrafts) {
+    const trend = timeline.map((bucket) => ({
+      label: bucket.label,
+      heat: bucket.zones[zone.id].heat,
+      posts: bucket.zones[zone.id].posts,
+      negative: bucket.zones[zone.id].negative,
+      start: bucket.start,
+      end: bucket.end
+    }));
+    zone.trend = trend;
+    zone.activeBuckets = trend.filter((item) => item.posts > 0).length;
+    zone.avgHeat = Math.round(trend.reduce((sum, item) => sum + item.heat, 0) / Math.max(1, trend.length));
+  }
+
+  // 排名：热度降序，同热度按讨论量降序
+  const ranked = zoneDrafts.slice().sort((a, b) => b.heat - a.heat || b.posts - a.posts);
+  ranked.forEach((zone, index) => {
+    zone.rank = index + 1;
   });
 
-  const totalPosts = zones.reduce((sum, zone) => sum + zone.posts, 0);
-  const totalNegative = zones.reduce((sum, zone) => sum + zone.sentiment.negative, 0);
-  const hottest = totalPosts > 0 ? zones.slice().sort((a, b) => b.heat - a.heat)[0] : null;
-  const totalWeight = [...aggregates.values()].reduce((sum, item) => sum + item.weight, 0);
-  const previousWeight = [...previous.values()].reduce((sum, value) => sum + value, 0);
-
-  const events = [...aggregates.entries()]
-    .flatMap(([zoneId, aggregate]) => aggregate.items.map((item) => ({ zoneId, item })))
-    .sort((a, b) => b.item.weight - a.item.weight)
-    .slice(0, 12)
-    .map(({ zoneId, item }) => ({
-      id: item.row.id,
-      zoneId,
-      zoneName: ZONE_BY_ID.get(zoneId).name,
-      content: item.row.content.slice(0, 64),
-      sentiment: item.sentiment,
-      topic: item.row.ai_topic || '',
-      score: Math.round(item.weight),
-      likeCount: Number(item.row.like_count || 0),
-      commentCount: Number(item.row.comment_count || 0),
-      createdAt: item.row.created_at
-    }));
+  const alerts = checkAlerts(ranked);
+  const alertByZone = new Map(alerts.map((alert) => [alert.zoneId, alert]));
+  for (const zone of zoneDrafts) {
+    zone.alert = alertByZone.get(zone.id) || null;
+  }
 
   const marks = timeline.map((bucket) => {
-    const top = TWIN_ZONES.map((zone) => ({
-      id: zone.id,
-      name: zone.name,
-      heat: bucket.zones[zone.id].heat
-    })).sort((a, b) => b.heat - a.heat)[0];
-    const negativeRatio = bucket.total ? bucket.negative / bucket.total : 0;
+    let topZone = TWIN_ZONES[0];
+    let topHeat = -1;
+    for (const zone of TWIN_ZONES) {
+      const cell = bucket.zones[zone.id];
+      if (cell.heat > topHeat || (cell.heat === topHeat && cell.posts > (bucket.zones[topZone.id]?.posts || 0))) {
+        topHeat = cell.heat;
+        topZone = zone;
+      }
+    }
     return {
       index: bucket.index,
       label: bucket.label,
       posts: bucket.total,
       negative: bucket.negative,
-      zoneId: top.id,
-      zoneName: top.name,
-      heat: top.heat,
-      alert: bucket.total >= 2 && negativeRatio >= 0.25
+      zoneId: topZone.id,
+      zoneName: topZone.name,
+      heat: Math.max(0, topHeat),
+      alert: bucket.alert
     };
   });
-  const peakMark = marks.slice().sort((a, b) => b.heat - a.heat || b.posts - a.posts)[0] || null;
 
-  const alerts = zones
-    .filter((zone) => zone.alert)
-    .map((zone) => ({ zoneId: zone.id, zoneName: zone.name, ...zone.alert }));
+  const totalPosts = zoneDrafts.reduce((sum, zone) => sum + zone.posts, 0);
+  const hottest = totalPosts > 0 ? ranked[0] : null;
+  const hotZones = zoneDrafts.filter((zone) => zone.heat >= 60).length;
+  const avgHeat = Math.round(zoneDrafts.reduce((sum, zone) => sum + zone.heat, 0) / Math.max(1, zoneDrafts.length));
+  const peakMark = marks
+    .slice()
+    .sort((a, b) => b.heat - a.heat || b.posts - a.posts)
+    .find((mark) => mark.posts > 0);
 
-  return {
-    generatedAt: new Date().toISOString(),
+  const weightedPosts = [];
+  for (const zone of TWIN_ZONES) {
+    const events = dataset.eventsByZone.get(zone.id) || [];
+    for (const post of dataset.postsByZone.get(zone.id) || []) {
+      if (post.createdAt < rangeStart || post.createdAt > now) continue;
+      weightedPosts.push({
+        post,
+        weight: postWeightOf(dataset.eventsByPost, post.id, rangeStart, now),
+        zoneName: zone.name
+      });
+    }
+  }
+  weightedPosts.sort((a, b) => b.weight - a.weight || b.post.createdAt - a.post.createdAt);
+  const events = weightedPosts.slice(0, 12).map(({ post, weight, zoneName }) => ({
+    id: post.id,
+    postId: post.id,
+    zoneId: post.zoneId,
+    zoneName,
+    content: truncate(post.content, 64),
+    sentiment: toApiSentiment(post.sentiment),
+    topic: post.topic || '校园动态',
+    score: Math.round(weight),
+    likeCount: post.likeCount || 0,
+    commentCount: post.commentCount || 0,
+    createdAt: toIso(post.createdAt),
+    at: post.createdAt,
+    source: post.source
+  }));
+
+  const amapKey = (process.env.AMAP_JS_KEY || '').trim();
+  const amapSecurityCode = (process.env.AMAP_SECURITY_CODE || '').trim();
+
+  const overview = {
+    generatedAt: toIso(now),
+    now,
     window: windowKey,
-    windows: TWIN_WINDOWS.map((key) => ({ key, label: WINDOWS[key].label })),
+    windows: TWIN_WINDOWS.map((key) => ({ key, label: WINDOWS[key].label, buckets: WINDOWS[key].buckets })),
+    zoneCount: TWIN_ZONE_COUNT,
+    map: {
+      defaultMode: amapKey ? 'amap' : 'svg',
+      amapKey,
+      amapSecurityCode
+    },
     summary: {
       posts: totalPosts,
-      activeZones: zones.filter((zone) => zone.posts > 0).length,
+      livePosts: livePostsInWindow,
+      samplePosts: Math.max(0, totalPosts - livePostsInWindow),
+      activeZones: zoneDrafts.filter((zone) => zone.posts > 0).length,
+      zoneCount: TWIN_ZONE_COUNT,
       hottest: hottest ? { id: hottest.id, name: hottest.name, heat: hottest.heat } : null,
       negativeRatio: totalPosts ? Number((totalNegative / totalPosts).toFixed(3)) : 0,
       alerts: alerts.length,
-      delta: deltaPct(totalWeight, previousWeight),
-      peak: totalPosts > 0 && peakMark
-        ? { label: peakMark.label, heat: peakMark.heat, zoneName: peakMark.zoneName }
-        : null
+      hotZones,
+      avgHeat,
+      delta: deltaPct(totalCurrentWeight, totalPreviousWeight),
+      peak:
+        totalPosts > 0 && peakMark
+          ? { label: peakMark.label, heat: peakMark.heat, zoneName: peakMark.zoneName }
+          : null
     },
-    zones: zones.slice().sort((a, b) => a.rank - b.rank),
+    zones: ranked,
     timeline,
     marks,
     events,
@@ -414,84 +614,157 @@ export function buildTwinOverview(windowKey) {
     engine: engineStatus(),
     ai: aiStatus()
   };
+
+  return { overview, dataset, now, rangeStart, cfg };
+}
+
+export function buildTwinOverview(windowKey) {
+  const key = normalizeTwinWindow(windowKey);
+  return buildOverviewInternal(key).overview;
+}
+
+/* ---------- 区块下钻 ---------- */
+
+function buildProjection(zone, windowKey, cfg, nowIso, horizon, horizonLabel) {
+  const result = project({
+    samples: zone.trend.map((item) => item.heat),
+    current: zone.heat,
+    negativeRatio: zone.negativeRatio,
+    horizon,
+    bucketMinutes: cfg.bucketMinutes,
+    growthRate: zone.growthRate
+  });
+  return {
+    ...result,
+    zoneId: zone.id,
+    zoneName: zone.name,
+    window: windowKey,
+    horizon,
+    horizonLabel,
+    title: PROJECTION_LEVEL_TEXT[result.level] || result.level,
+    estimated: true,
+    negativeRatio: zone.negativeRatio,
+    slope: result.inputs.slope,
+    generatedAt: nowIso,
+    modelVersion: PROJECTION_MODEL_VERSION
+  };
 }
 
 export function getTwinZone(idOrName, windowKey) {
-  const zone = ZONE_BY_ID.get(idOrName) || ZONE_BY_NAME.get(idOrName);
+  const zoneConfig = findTwinZone(idOrName);
+  if (!zoneConfig) return null;
+
+  const key = normalizeTwinWindow(windowKey);
+  const { overview, dataset, now, rangeStart, cfg } = buildOverviewInternal(key);
+  const zone = overview.zones.find((item) => item.id === zoneConfig.id);
   if (!zone) return null;
+  const nowIso = toIso(now);
 
-  const overview = buildTwinOverview(windowKey);
-  const summary = overview.zones.find((item) => item.id === zone.id);
-  const start = windowStart(Date.now(), windowKey);
+  const zonePosts = (dataset.postsByZone.get(zoneConfig.id) || [])
+    .filter((post) => post.createdAt >= rangeStart && post.createdAt <= now)
+    .map((post) => ({
+      post,
+      weight: postWeightOf(dataset.eventsByPost, post.id, rangeStart, now)
+    }))
+    .sort((a, b) => b.weight - a.weight || b.post.createdAt - a.post.createdAt);
 
-  const rows = db
-    .prepare(
-      `SELECT id, content, like_count, comment_count, share_count, emotion, ai_topic, risk_level, status, created_at
-       FROM posts
-       WHERE status = 'published' AND zone = ? AND created_at >= ?
-       ORDER BY created_at ASC
-       LIMIT 200`
-    )
-    .all(zone.name, new Date(start).toISOString());
+  const firstPost = zonePosts.reduce(
+    (best, item) => (!best || item.post.createdAt < best.post.createdAt ? item : best),
+    null
+  );
 
-  const weighted = rows.map((row) => ({
-    row,
-    weight: interactionWeight(row),
-    sentiment: sentimentOf(row)
+  let remaining = zonePosts;
+  if (remaining.length > DETAIL_POST_LIMIT) {
+    remaining = remaining.slice(0, DETAIL_POST_LIMIT);
+    if (firstPost && !remaining.some((item) => item.post.id === firstPost.post.id)) {
+      remaining = [...remaining.slice(0, DETAIL_POST_LIMIT - 1), firstPost];
+    }
+  }
+
+  const posts = remaining.map(({ post, weight }) => ({
+    id: post.id,
+    content: post.content,
+    sentiment: toApiSentiment(post.sentiment),
+    topic: post.topic || '校园动态',
+    likeCount: post.likeCount || 0,
+    commentCount: post.commentCount || 0,
+    shareCount: post.shareCount || 0,
+    score: Math.round(weight),
+    createdAt: toIso(post.createdAt),
+    isFirst: Boolean(firstPost && post.id === firstPost.post.id),
+    source: post.source
   }));
-  const firstAt = rows[0]?.created_at || null;
-  const firstId = rows[0]?.id || null;
-
-  const posts = weighted
-    .slice()
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, 8)
-    .map((item) => ({
-      id: item.row.id,
-      content: item.row.content,
-      sentiment: item.sentiment,
-      topic: item.row.ai_topic || '',
-      riskLevel: item.row.risk_level,
-      status: item.row.status,
-      likeCount: Number(item.row.like_count || 0),
-      commentCount: Number(item.row.comment_count || 0),
-      score: Math.round(item.weight),
-      createdAt: item.row.created_at,
-      isFirst: item.row.id === firstId
-    }));
 
   let listedAt = null;
   for (const bucket of overview.timeline) {
-    if (bucket.zones[zone.id].posts > 0 && bucketRank(bucket, zone.id) <= 2) {
+    if (bucket.topZoneIds.includes(zone.id)) {
       listedAt = bucket.start;
       break;
     }
   }
 
   let peakAt = null;
-  let peakHeat = -1;
-  overview.timeline.forEach((bucket) => {
-    const heat = bucket.zones[zone.id].heat;
-    if (bucket.zones[zone.id].posts > 0 && heat > peakHeat) {
-      peakHeat = heat;
-      peakAt = bucket.start;
+  let peakHeat = 0;
+  for (const item of zone.trend) {
+    if (item.heat >= peakHeat) {
+      peakHeat = item.heat;
+      peakAt = item.start;
     }
-  });
+  }
+  if (peakHeat <= 0) {
+    peakHeat = 0;
+    peakAt = null;
+  }
+
+  const projection = buildProjection(zone, key, cfg, nowIso, cfg.horizons[0], cfg.horizonLabels[0]);
+  const projectionLong = buildProjection(zone, key, cfg, nowIso, cfg.horizons[1], cfg.horizonLabels[1]);
+
+  const lastRecord = latestProjectionFor(zone.id);
+  if (!lastRecord || now - (lastRecord.recordedAtMs || 0) > PROJECTION_LOG_THROTTLE_MS) {
+    const record = addProjectionRecord({
+      ...projection,
+      zoneId: zone.id,
+      zoneName: zone.name,
+      window: key,
+      horizon: cfg.horizons[0],
+      horizonLabel: cfg.horizonLabels[0]
+    });
+    projection.id = record.id;
+    projection.recordedAt = record.recordedAt;
+  } else {
+    projection.id = lastRecord.id;
+    projection.recordedAt = lastRecord.recordedAt;
+  }
 
   return {
     generatedAt: overview.generatedAt,
-    window: windowKey,
+    window: key,
+    zoneCount: TWIN_ZONE_COUNT,
     zone: {
-      ...summary,
-      firstAt,
+      ...zone,
+      firstAt: firstPost ? toIso(firstPost.post.createdAt) : null,
       listedAt,
       peakAt,
-      peakHeat: peakHeat < 0 ? 0 : peakHeat,
-      projection: project(summary.trend, summary.heat, windowKey, summary.negativeRatio)
+      peakHeat,
+      projection,
+      projectionLong
     },
     posts,
+    projectionHistory: projectionHistoryFor(zone.id, 5),
     summary: overview.summary,
+    windows: overview.windows,
+    map: overview.map,
     engine: overview.engine,
     ai: overview.ai
+  };
+}
+
+/* 供测试脚本复核内部口径 */
+export function twinDebugInfo() {
+  return {
+    zoneCount: TWIN_ZONE_COUNT,
+    windows: TWIN_WINDOWS,
+    projectionModel: PROJECTION_MODEL_VERSION,
+    zoneNames: TWIN_ZONES.map((zone) => zone.name)
   };
 }
