@@ -37,3 +37,6 @@ Thumbs.db
 # Python 缓存
 __pycache__/
 *.pyc
+
+# 舆情分析模块导出的 CSV（运行时生成）
+campus-circle/data/opinion-exports/
