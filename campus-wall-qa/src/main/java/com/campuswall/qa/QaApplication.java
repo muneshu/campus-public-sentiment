@@ -14,6 +14,7 @@ import com.campuswall.qa.application.RequestValidator;
 import com.campuswall.qa.application.feedback.FeedbackService;
 import com.campuswall.qa.application.index.KnowledgeIndexService;
 import com.campuswall.qa.application.knowledge.KnowledgeManageService;
+import com.campuswall.qa.application.knowledge.LlmConfigService;
 import com.campuswall.qa.application.knowledge.QaConfigService;
 import com.campuswall.qa.application.ops.OpsManageService;
 import com.campuswall.qa.application.pipeline.AuditCitationService;
@@ -23,11 +24,14 @@ import com.campuswall.qa.application.pipeline.ProblemPreprocessor;
 import com.campuswall.qa.application.pipeline.PromptAssembler;
 import com.campuswall.qa.application.pipeline.ResponseAssembler;
 import com.campuswall.qa.application.cache.SemanticCache;
+import com.campuswall.qa.domain.model.LlmSettings;
 import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.infrastructure.audit.AuditAdapter;
+import com.campuswall.qa.infrastructure.llm.DeepSeekLlmClient;
 import com.campuswall.qa.infrastructure.rules.QaRuleLibrary;
 import com.campuswall.qa.infrastructure.llm.ModelGateway;
 import com.campuswall.qa.infrastructure.persistence.FileKnowledgeRepository;
+import com.campuswall.qa.infrastructure.persistence.FileLlmSettingsRepository;
 import com.campuswall.qa.infrastructure.persistence.FileQaConfigRepository;
 import com.campuswall.qa.infrastructure.persistence.FileRuleRepository;
 import com.campuswall.qa.infrastructure.persistence.InMemoryRepositories;
@@ -59,6 +63,8 @@ public final class QaApplication {
         // 知识库（FAQ / 文档）与问答配置同样落文件，管理端保存即生效
         FileKnowledgeRepository knowledgeRepo = new FileKnowledgeRepository();
         FileQaConfigRepository qaConfigRepo = new FileQaConfigRepository();
+        // 模型服务配置落本地文件（config/llm.properties，含密钥，已排除出版本库）
+        FileLlmSettingsRepository llmSettingsRepo = new FileLlmSettingsRepository();
 
         // ---- 支撑服务层：检索 / 模型 / 审核 ----
         VectorIndex vectorIndex = new VectorIndex("campus_wall_chunks", 1);
@@ -90,7 +96,16 @@ public final class QaApplication {
         qaService.setPreprocessor(new ProblemPreprocessor());
         qaService.setRetriever(new HybridRetrieverService(retrievalService));
         qaService.setPromptBuilder(new PromptAssembler("qa-citation-v1"));
-        qaService.setLlmStream(new LlmStreamService(new ModelGateway()));
+        // 大模型：配置了 API Key 走真实 DeepSeek 流式生成，否则回退内置模板回答（离线可用）
+        DeepSeekLlmClient llmClient = new DeepSeekLlmClient(llmSettingsRepo.load());
+        ModelGateway templateGateway = new ModelGateway();
+        qaService.setLlmStream(new LlmStreamService((prompt, onToken) -> {
+            if (llmClient.getSettings().enabled()) {
+                llmClient.generateStream(prompt, onToken);
+            } else {
+                templateGateway.generateStream(prompt, onToken);
+            }
+        }));
         qaService.setCitationService(new AuditCitationService());
         AuditAdapter auditAdapter = new AuditAdapter();
         QaRuleLibrary strongRules = new QaRuleLibrary();
@@ -105,6 +120,10 @@ public final class QaApplication {
         QaConfig qaConfig = qaConfigRepo.load();
         System.out.println("问答配置   : " + qaConfigRepo.source() + "（模型 " + (qaConfig.modelEnabled() ? "开启" : "关闭")
                 + " / 上下文 " + qaConfig.maxContext() + " / 策略 " + qaConfig.retrievalStrategy() + "）");
+        LlmSettings llmSettings = llmSettingsRepo.load();
+        System.out.println("模型服务   : " + llmSettingsRepo.source() + "（" + (llmSettings.enabled()
+                ? "已接入 " + llmSettings.model() + " @ " + llmSettings.baseUrl() + "，密钥 " + llmSettings.maskedApiKey()
+                : "未配置 API Key，回退模板回答") + "）");
         qaService.setAuditClient(auditAdapter);
         qaService.setRuleLibrary(strongRules);
         qaService.setQaConfigRepository(qaConfigRepo);
@@ -126,11 +145,18 @@ public final class QaApplication {
         QaConfigService qaConfigService = new QaConfigService();
         qaConfigService.setRepository(qaConfigRepo);
 
+        // 模型服务配置：保存后即时把新配置推给运行中的客户端，并提供连通性自检
+        LlmConfigService llmConfigService = new LlmConfigService();
+        llmConfigService.setRepository(llmSettingsRepo);
+        llmConfigService.setProbeClient(llmClient);
+        llmConfigService.setApplier(llmClient::setSettings);
+
         OpsService opsService = new OpsService();
         opsService.setOpsManageService(opsManageService);
         opsService.setIndexService(indexService);
         opsService.setKnowledgeManageService(knowledgeService);
         opsService.setQaConfigService(qaConfigService);
+        opsService.setLlmConfigService(llmConfigService);
 
         RequestDispatcher dispatcher = new RequestDispatcher();
         dispatcher.setQaService(qaService);

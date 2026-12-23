@@ -1,0 +1,17 @@
+# 校园墙 AI 问答 · 问答配置（管理后台「问答配置」维护）
+# 由 /admin 页面或 /api/admin/config 接口读写，保存后下一条提问即生效。
+# 格式：key=value；话术中的换行写作 \n
+#   refusal-text       拒答话术（知识不足 / 无可靠出处时返回）
+#   reject-text        拦截话术（命中审核拦截时返回）
+#   review-text        转人工话术（需人工复核时返回）
+#   model-enabled      模型开关 true / false（关闭后仅输出知识库原文摘要）
+#   max-context        最大上下文：注入 Prompt 的历史条数 1~50
+#   retrieval-strategy 检索策略 faq-first / rag-first / faq-only
+#   general-answer-enabled 知识不足时是否允许模型通用作答 true / false
+refusal-text=这个问题我暂时没有在校园墙公开内容中找到依据，已记录给运营同学补充。
+reject-text=该问题涉及违规内容，已为你拦截。
+review-text=该问题需要人工复核，已转交运营同学处理。
+model-enabled=true
+max-context=10
+retrieval-strategy=faq-first
+general-answer-enabled=true

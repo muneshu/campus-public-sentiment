@@ -14,10 +14,12 @@ import com.campuswall.qa.domain.model.AuditStatus;
 import com.campuswall.qa.domain.model.Chunk;
 import com.campuswall.qa.domain.model.IntentType;
 import com.campuswall.qa.domain.model.Message;
+import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.domain.model.Question;
 import com.campuswall.qa.domain.model.Session;
 import com.campuswall.qa.domain.model.SessionState;
 import com.campuswall.qa.domain.model.TaskState;
+import com.campuswall.qa.domain.repository.QaConfigRepository;
 import com.campuswall.qa.infrastructure.persistence.InMemoryRepositories;
 import com.campuswall.qa.support.Fakes;
 import com.campuswall.qa.support.TestKit;
@@ -43,6 +45,8 @@ public final class QaPipelineTest {
 
         private List<Chunk> chunks = enoughChunks();
         private IntentType intent = IntentType.FACT;
+        /** 可选：注入问答配置仓储（默认不注入，走出厂配置）。 */
+        private QaConfigRepository configRepository;
 
         private AnswerTask task(String sessionId, String text) {
             AnswerTask task = new AnswerTask(sessionId, text);
@@ -64,8 +68,26 @@ public final class QaPipelineTest {
             task.setMessageRepository(messages);
             task.setFeedbackRepository(feedbacks);
             task.setResponseAssembler(new ResponseAssembler());
+            task.setQaConfigRepository(configRepository);
             return task;
         }
+    }
+
+    /** 内存配置仓储：只控制「知识不足时通用作答」开关，其余取默认值。 */
+    private static QaConfigRepository stubConfig(boolean generalAnswerEnabled) {
+        QaConfig config = new QaConfig("", "", "", true, 10, QaConfig.STRATEGY_FAQ_FIRST, generalAnswerEnabled)
+                .normalized();
+        return new QaConfigRepository() {
+            @Override
+            public QaConfig load() {
+                return config;
+            }
+
+            @Override
+            public QaConfig save(QaConfig next) {
+                return next;
+            }
+        };
     }
 
     /** 6 条候选切片，得分 0.90~0.40，保证满足判定表条件桩 C3（≥ K 且最高分 ≥ 0.35）。 */
@@ -143,26 +165,47 @@ public final class QaPipelineTest {
             TestKit.assertTrue(Boolean.TRUE.equals(task.getAnswer().getIsFallback()), "拦截话术应标记为兜底");
         });
 
+        kit.add("TC-GENERAL", "R4", () -> {
+            Wiring on = new Wiring();
+            on.chunks = List.of();
+            on.configRepository = stubConfig(true);
+            AnswerTask general = on.task("s-gen-1", "矿大占地面积");
+            general.run();
+            TestKit.assertEquals(TaskState.COMPLETED, general.getState(), "知识不足且允许通用作答应完成");
+            TestKit.assertTrue(general.getAnswer().getContent().contains("仅供参考"), "通用回答应标注仅供参考");
+            TestKit.assertTrue(Boolean.TRUE.equals(general.getAnswer().getIsFallback()), "通用回答应标记为兜底");
+            TestKit.assertTrue(general.getAnswer().citations().isEmpty(), "通用回答不引用知识库出处");
+
+            Wiring off = new Wiring();
+            off.chunks = List.of();
+            off.configRepository = stubConfig(false);
+            AnswerTask refused = off.task("s-gen-2", "矿大占地面积");
+            refused.run();
+            TestKit.assertEquals(TaskState.FALLBACK, refused.getState(), "关闭通用作答应直接拒答");
+            TestKit.assertTrue(refused.getAnswer().getContent().contains("没有在校园墙公开内容中找到依据"),
+                    "应返回拒答话术");
+        });
+
         kit.add("TC-R7", "R7", () -> {
             Wiring w = new Wiring();
             w.llm.setFail(true);
             AnswerTask task = w.task("s-r7", "图书馆几点关门");
-            TestKit.assertThrows(IllegalStateException.class, task::run, "模型异常应向上抛出");
-            TestKit.assertEquals(TaskState.FAILED, task.getState(), "模型异常应置为已失败");
+            task.run();
+            TestKit.assertEquals(TaskState.FALLBACK, task.getState(), "模型异常应降级为兜底，不阻断问答");
+            TestKit.assertTrue(Boolean.TRUE.equals(task.getAnswer().getIsFallback()), "降级回答应标记为兜底");
+            TestKit.assertTrue(task.getAnswer().getContent().contains("模型服务暂不可用"), "降级原因应写入回答");
+            TestKit.assertFalse(task.getAnswer().citations().isEmpty(), "降级摘要仍应保留知识出处");
         });
 
         kit.add("TC-RETRY", "R7", () -> {
             Wiring w = new Wiring();
             w.llm.setFail(true);
             AnswerTask task = w.task("s-retry", "图书馆几点关门");
-            try {
-                task.run();
-            } catch (IllegalStateException expected) {
-                TestKit.assertEquals(TaskState.FAILED, task.getState(), "首次执行应失败");
-            }
+            task.run();
+            TestKit.assertEquals(TaskState.FALLBACK, task.getState(), "模型异常降级为兜底");
             w.llm.setFail(false);
             task.retry();
-            TestKit.assertEquals(TaskState.COMPLETED, task.getState(), "重试后应完成");
+            TestKit.assertEquals(TaskState.FALLBACK, task.getState(), "兜底为终态，不触发隐式重试");
         });
 
         kit.add("TC-CANCEL", "R7", () -> {

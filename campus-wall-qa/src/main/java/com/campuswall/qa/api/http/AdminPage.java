@@ -371,6 +371,40 @@ final class AdminPage {
                   <!-- ============ 问答配置 ============ -->
                   <section class="page" id="page-config" hidden>
                     <div class="panel">
+                      <h2>模型服务（DeepSeek · OpenAI 兼容）</h2>
+                      <div class="grid">
+                        <div class="field">
+                          <span>服务地址</span>
+                          <input id="m-base" placeholder="https://api.deepseek.com" autocomplete="off">
+                        </div>
+                        <div class="field">
+                          <span>模型名</span>
+                          <input id="m-model" placeholder="deepseek-chat" autocomplete="off">
+                        </div>
+                        <div class="field">
+                          <span>API Key（留空表示沿用已保存密钥）</span>
+                          <input id="m-key" type="password" placeholder="sk-..." autocomplete="off">
+                        </div>
+                        <div class="field">
+                          <span>超时（秒，5~300）</span>
+                          <input id="m-timeout" type="number" min="5" max="300">
+                        </div>
+                        <div class="field">
+                          <span>温度（0~2，越低越稳定）</span>
+                          <input id="m-temp" type="number" step="0.1" min="0" max="2">
+                        </div>
+                        <div class="field">
+                          <span>当前状态</span>
+                          <div class="state" id="m-state">—</div>
+                        </div>
+                      </div>
+                      <div class="editor-ops">
+                        <button id="m-save">保存模型配置</button>
+                        <button class="ghost" id="m-test">测试连通</button>
+                      </div>
+                    </div>
+
+                    <div class="panel">
                       <h2>话术与模型</h2>
                       <div class="grid">
                         <div class="field full">
@@ -399,6 +433,13 @@ final class AdminPage {
                             <option value="faq-first">faq-first（优先 FAQ 精准命中，再走文档 RAG）</option>
                             <option value="rag-first">rag-first（先检索生成，候选不足回退 FAQ）</option>
                             <option value="faq-only">faq-only（只走 FAQ，未命中直接拒答）</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <span>知识不足时允许模型通用作答</span>
+                          <select id="c-general">
+                            <option value="true">开启（回答标注仅供参考）</option>
+                            <option value="false">关闭（直接返回拒答话术）</option>
                           </select>
                         </div>
                       </div>
@@ -887,6 +928,7 @@ final class AdminPage {
                   document.getElementById('c-model').value = data.modelEnabled ? 'true' : 'false';
                   document.getElementById('c-context').value = data.maxContext;
                   document.getElementById('c-strategy').value = data.retrievalStrategy;
+                  document.getElementById('c-general').value = data.generalAnswerEnabled ? 'true' : 'false';
                 }).catch(function (err) { toast(err.message); });
               }
 
@@ -899,11 +941,71 @@ final class AdminPage {
                   reviewText: document.getElementById('c-review').value.trim(),
                   modelEnabled: document.getElementById('c-model').value === 'true',
                   maxContext: context,
-                  retrievalStrategy: document.getElementById('c-strategy').value
+                  retrievalStrategy: document.getElementById('c-strategy').value,
+                  generalAnswerEnabled: document.getElementById('c-general').value === 'true'
                 }).then(function () {
                   toast('配置已保存并即时生效');
                   loadConfig();
                 }).catch(function (err) { toast(err.message); });
+              }
+
+              // ---------------- 模型服务 ----------------
+              function loadLlm() {
+                api('GET', '/api/admin/llm').then(function (data) {
+                  document.getElementById('m-base').value = data.baseUrl || '';
+                  document.getElementById('m-model').value = data.model || '';
+                  var keyBox = document.getElementById('m-key');
+                  keyBox.value = '';
+                  keyBox.placeholder = data.apiKeyConfigured
+                    ? ('已配置 ' + data.apiKeyMasked + '，留空则不修改')
+                    : 'sk-...';
+                  document.getElementById('m-timeout').value = data.timeoutSeconds;
+                  document.getElementById('m-temp').value = data.temperature;
+                  var state = document.getElementById('m-state');
+                  if (data.enabled) {
+                    state.className = 'state ok';
+                    state.textContent = '已接入 · ' + data.model + ' · 超时 ' + data.timeoutSeconds + 's';
+                  } else {
+                    state.className = 'state bad';
+                    state.textContent = '未配置 API Key（问答回退模板回答）';
+                  }
+                }).catch(function (err) { toast(err.message); });
+              }
+
+              function saveLlm() {
+                var timeout = parseInt(document.getElementById('m-timeout').value, 10);
+                var temp = parseFloat(document.getElementById('m-temp').value);
+                if (isNaN(timeout) || timeout < 5 || timeout > 300) { toast('超时需在 5~300 秒之间'); return; }
+                if (isNaN(temp) || temp < 0 || temp > 2) { toast('温度需在 0~2 之间'); return; }
+                api('POST', '/api/admin/llm', {
+                  baseUrl: document.getElementById('m-base').value.trim(),
+                  model: document.getElementById('m-model').value.trim(),
+                  apiKey: document.getElementById('m-key').value.trim(),
+                  timeoutSeconds: timeout,
+                  temperature: temp
+                }).then(function () {
+                  toast('模型配置已保存并即时生效');
+                  loadLlm();
+                }).catch(function (err) { toast(err.message); });
+              }
+
+              function testLlm() {
+                var state = document.getElementById('m-state');
+                state.className = 'state';
+                state.textContent = '正在测试连通…';
+                api('POST', '/api/admin/llm/test', {}).then(function (data) {
+                  if (data.ok) {
+                    state.className = 'state ok';
+                    state.textContent = '连通正常 · 首 token ' + data.firstTokenMs + 'ms · 总耗时 ' + data.latencyMs
+                      + 'ms · 回复：' + data.reply;
+                  } else {
+                    state.className = 'state bad';
+                    state.textContent = '连接失败：' + (data.error || '未知原因');
+                  }
+                }).catch(function (err) {
+                  state.className = 'state bad';
+                  state.textContent = '连接失败：' + err.message;
+                });
               }
 
               // ---------------- 敏感词库 ----------------
@@ -1064,6 +1166,8 @@ final class AdminPage {
               document.getElementById('w-kw').oninput = paintRules;
               document.getElementById('w-filter').onchange = paintRules;
               document.getElementById('w-test').onclick = probe;
+              document.getElementById('m-save').onclick = saveLlm;
+              document.getElementById('m-test').onclick = testLlm;
 
               keyInput.addEventListener('keydown', function (e) {
                 if (e.key === 'Enter') {
@@ -1076,6 +1180,7 @@ final class AdminPage {
                 loadFaq();
                 loadDocs();
                 loadConfig();
+                loadLlm();
                 loadRules();
               }
 

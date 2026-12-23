@@ -4,6 +4,7 @@ import com.campuswall.qa.application.OpsService;
 import com.campuswall.qa.domain.model.FaqEntry;
 import com.campuswall.qa.domain.model.Feedback;
 import com.campuswall.qa.domain.model.KnowledgeEntry;
+import com.campuswall.qa.domain.model.LlmSettings;
 import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.domain.repository.RuleRepository;
 
@@ -122,5 +123,25 @@ public class OpsController {
     /** 问答配置：保存配置。 */
     public QaConfig saveQaConfig(QaConfig config) {
         return opsService.saveQaConfig(config);
+    }
+
+    /** 模型服务：读取当前配置。 */
+    public LlmSettings loadLlmSettings() {
+        return opsService.loadLlmSettings();
+    }
+
+    /** 模型服务：配置来源。 */
+    public String llmSource() {
+        return opsService.llmSource();
+    }
+
+    /** 模型服务：保存配置并即时生效。 */
+    public LlmSettings saveLlmSettings(LlmSettings settings) {
+        return opsService.saveLlmSettings(settings);
+    }
+
+    /** 模型服务：连通性自检。 */
+    public Map<String, Object> testLlm() {
+        return opsService.testLlm();
     }
 }

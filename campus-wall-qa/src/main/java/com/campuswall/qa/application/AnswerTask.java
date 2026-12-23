@@ -26,9 +26,12 @@ import com.campuswall.qa.domain.repository.MessageRepository;
 import com.campuswall.qa.domain.repository.QaConfigRepository;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * 问答任务（编排 + 状态机）。
@@ -38,6 +41,9 @@ import java.util.function.Consumer;
  * <p>对应 SC 模块 2.1 问答处理，HIPO IPO-2.1。</p>
  */
 public class AnswerTask {
+
+    /** 通用作答失败的诊断日志（模型不可用时不影响主流程，仅留痕）。 */
+    private static final Logger LOGGER = Logger.getLogger(AnswerTask.class.getName());
 
     /** 任务标识（taskId）。 */
     private final String taskId = UUID.randomUUID().toString();
@@ -151,10 +157,18 @@ public class AnswerTask {
 
         // R4：候选数 < K 或最高分 < 0.35 → 知识不足
         if (!hasEnough(candidates)) {
+            // 知识不足但允许通用作答：调用模型基于公开常识回答，并显式标注仅供参考
+            if (config.generalAnswerEnabled() && config.modelEnabled() && generalReply(context, config)) {
+                recordUnsolved("general-answer, candidates=" + candidates.size());
+                return;
+            }
             this.answer = reply(config.refusalText(), true);
             transition(TaskState.FALLBACK);
             persistIfNeeded();
-            recordUnsolved("candidates=" + candidates.size());
+            String reason = lastGeneralError == null
+                    ? "candidates=" + candidates.size()
+                    : "candidates=" + candidates.size() + ", llm:" + lastGeneralError;
+            recordUnsolved(reason);
             return;
         }
 
@@ -177,8 +191,14 @@ public class AnswerTask {
                 tokenSink.accept(token);
             });
         } catch (RuntimeException ex) {
-            transition(TaskState.FAILED);
-            throw ex;
+            // 模型服务不可用（未配置密钥 / 网络异常 / 额度不足）时不阻断问答，降级为知识库原文摘要
+            if (draft.length() == 0) {
+                this.answer = summaryReply(candidates, "模型服务暂不可用");
+                transition(TaskState.FALLBACK);
+                persistIfNeeded();
+                recordUnsolved("llm-error:" + ex.getMessage());
+                return;
+            }
         }
 
         // P3.6 审核（审核必经外部服务，不可自放行）
@@ -198,16 +218,22 @@ public class AnswerTask {
         this.answer = citationService.annotate(question, draft.toString(), candidates, audit);
         this.answer.setLatencyMs((int) (System.currentTimeMillis() - startedMillis));
 
-        // 业务硬约束：回答必须带引用；无引用按配置兜底或标记待复核
+        // 业务硬约束：回答必须带引用；模型漏标角标时自动补挂候选出处，避免可用回答被误杀
         if (ruleLibrary != null && ruleLibrary.requireCitation() && answer.citations().isEmpty()) {
-            if (ruleLibrary.noCitationFallback()) {
+            List<Citation> auto = autoCitations(candidates);
+            if (!auto.isEmpty()) {
+                for (Citation cite : auto) {
+                    answer.addCitation(cite);
+                }
+            } else if (ruleLibrary.noCitationFallback()) {
                 this.answer = reply(config.refusalText(), true);
                 transition(TaskState.FALLBACK);
                 persistIfNeeded();
                 recordUnsolved("no-citation");
                 return;
+            } else {
+                this.answer.setAuditStatus(AuditStatus.REVIEW);
             }
-            this.answer.setAuditStatus(AuditStatus.REVIEW);
         }
 
         transition(TaskState.STREAMING);
@@ -258,14 +284,94 @@ public class AnswerTask {
         return true;
     }
 
+    /** 通用作答失败原因（模型异常 / 空内容），用于降级时留痕排查。 */
+    private String lastGeneralError;
+
+    /** 最近一次通用作答的失败原因；成功或未尝试时为 {@code null}。 */
+    public String getLastGeneralError() {
+        return lastGeneralError;
+    }
+
+    /** 无角标时自动补挂最相关候选出处（最多 2 条），保证回答可溯源。 */
+    private List<Citation> autoCitations(List<Chunk> candidates) {
+        List<Citation> cites = new ArrayList<>();
+        if (candidates == null) {
+            return cites;
+        }
+        for (int i = 0; i < Math.min(2, candidates.size()); i++) {
+            Chunk chunk = candidates.get(i);
+            Citation cite = new Citation(UUID.randomUUID().toString(), chunk.getChunkId(),
+                    chunk.getSourceUrl(), chunk.getScore());
+            cite.setTitle(chunk.getTitle() == null ? chunk.getDocId() : chunk.getTitle());
+            cite.setSnippet(chunk.getText());
+            cites.add(cite);
+        }
+        return cites;
+    }
+
+    /**
+     * 知识库未命中时的通用回答：调用模型基于公开常识作答，显式标注“非知识库内容”，
+     * 仍走审核与留痕（便于运营补充知识库）。
+     *
+     * @return 是否已产出回答（false 表示模型不可用，回退拒答话术）
+     */
+    private boolean generalReply(List<Message> context, QaConfig config) {
+        transition(TaskState.GENERATING);
+        String prompt = promptBuilder.buildGeneral(question, context);
+        StringBuilder draft = new StringBuilder();
+        try {
+            llmStream.generate(prompt, token -> {
+                draft.append(token);
+                tokenSink.accept(token);
+            });
+        } catch (RuntimeException ex) {
+            lastGeneralError = ex.getMessage();
+            LOGGER.log(Level.WARNING, "知识不足时的通用作答失败：" + ex.getMessage(), ex);
+            return false;
+        }
+        if (draft.length() == 0) {
+            lastGeneralError = "模型返回空内容";
+            LOGGER.warning("知识不足时的通用作答返回空内容");
+            return false;
+        }
+        String tail = "\n\n（校园墙公开资料暂未收录该信息，以上为通用回答，仅供参考；请以学校官方发布为准。）";
+        tokenSink.accept(tail);
+        transition(TaskState.AUDITING);
+        AuditResult audit = auditClient.audit(draft.toString());
+        if (!audit.isPassed()) {
+            this.answer = reply(audit.getStatus() == AuditStatus.REVIEW
+                    ? config.reviewText() : config.rejectText(), true);
+            this.answer.setAuditStatus(audit.getStatus());
+            transition(TaskState.BLOCKED);
+            persistIfNeeded();
+            return true;
+        }
+        Answer general = new Answer(UUID.randomUUID().toString(), sessionId, draft + tail);
+        general.setIsFallback(Boolean.TRUE);
+        general.setConfidence(0.3f);
+        general.setLatencyMs((int) (System.currentTimeMillis() - startedMillis));
+        this.answer = general;
+        transition(TaskState.STREAMING);
+        persistIfNeeded();
+        transition(TaskState.COMPLETED);
+        return true;
+    }
+
     /** 模型关闭时的降级回答：直接输出首选切片原文摘要，并保留知识出处。 */
     private Answer summaryReply(List<Chunk> candidates) {
+        return summaryReply(candidates, "模型生成已关闭");
+    }
+
+    /** 降级回答：输出首选切片原文摘要并标注降级原因（模型关闭 / 服务不可用）。 */
+    private Answer summaryReply(List<Chunk> candidates, String reason) {
         String text = candidates.get(0).getText() == null ? "" : candidates.get(0).getText().trim();
         if (text.length() > QaConstants.ANSWER_MAX_LENGTH) {
             text = text.substring(0, QaConstants.ANSWER_MAX_LENGTH);
         }
-        String body = text + "\n\n（模型生成已关闭，以上为知识库原文摘要，如需更完整说明请联系相关部门。）";
+        String body = text + "\n\n（" + reason + "，以上为知识库原文摘要，如需更完整说明请联系相关部门。）";
         Answer summary = citationService.annotate(question, body, candidates, null);
+        summary.setIsFallback(Boolean.TRUE);
+        summary.setConfidence(0f);
         summary.setLatencyMs((int) (System.currentTimeMillis() - startedMillis));
         tokenSink.accept(body);
         return summary;

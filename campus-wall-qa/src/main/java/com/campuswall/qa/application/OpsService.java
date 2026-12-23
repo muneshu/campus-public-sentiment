@@ -2,11 +2,13 @@ package com.campuswall.qa.application;
 
 import com.campuswall.qa.application.index.KnowledgeIndexService;
 import com.campuswall.qa.application.knowledge.KnowledgeManageService;
+import com.campuswall.qa.application.knowledge.LlmConfigService;
 import com.campuswall.qa.application.knowledge.QaConfigService;
 import com.campuswall.qa.application.ops.OpsManageService;
 import com.campuswall.qa.domain.model.FaqEntry;
 import com.campuswall.qa.domain.model.Feedback;
 import com.campuswall.qa.domain.model.KnowledgeEntry;
+import com.campuswall.qa.domain.model.LlmSettings;
 import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.domain.repository.RuleRepository;
 
@@ -23,6 +25,7 @@ public class OpsService {
     private KnowledgeIndexService indexService;
     private KnowledgeManageService knowledgeManageService;
     private QaConfigService qaConfigService;
+    private LlmConfigService llmConfigService;
 
     /** 管理指令入口，按指令类型分派（规则维护 / 未解决处理 / 重新索引 / 统计）。 */
     public String handle(String command) {
@@ -96,6 +99,10 @@ public class OpsService {
         this.qaConfigService = qaConfigService;
     }
 
+    public void setLlmConfigService(LlmConfigService llmConfigService) {
+        this.llmConfigService = llmConfigService;
+    }
+
     // ---------------------------------------------------------------- 知识库管理
 
     /** 知识库管理：FAQ 全量列表。 */
@@ -148,6 +155,26 @@ public class OpsService {
     /** 问答配置：保存配置。 */
     public QaConfig saveQaConfig(QaConfig config) {
         return require(qaConfigService).save(config);
+    }
+
+    /** 模型服务：读取当前配置。 */
+    public LlmSettings loadLlmSettings() {
+        return llmConfigService == null ? LlmSettings.defaults() : llmConfigService.load();
+    }
+
+    /** 模型服务：配置来源（文件路径或 EMPTY）。 */
+    public String llmSource() {
+        return llmConfigService == null ? "EMPTY" : llmConfigService.source();
+    }
+
+    /** 模型服务：保存配置（密钥留空表示沿用原值），保存后即时生效。 */
+    public LlmSettings saveLlmSettings(LlmSettings settings) {
+        return require(llmConfigService).save(settings);
+    }
+
+    /** 模型服务：连通性自检。 */
+    public Map<String, Object> testLlm() {
+        return require(llmConfigService).test();
     }
 
     /** 装配校验：未装配的服务直接拒绝写操作，避免静默失败。 */

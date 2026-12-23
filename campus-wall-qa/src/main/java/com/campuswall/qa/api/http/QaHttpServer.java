@@ -12,6 +12,7 @@ import com.campuswall.qa.domain.model.FaqEntry;
 import com.campuswall.qa.domain.model.FeedbackType;
 import com.campuswall.qa.domain.model.IntentType;
 import com.campuswall.qa.domain.model.KnowledgeEntry;
+import com.campuswall.qa.domain.model.LlmSettings;
 import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.domain.repository.RuleRepository;
 
@@ -122,6 +123,8 @@ public class QaHttpServer {
         server.createContext("/api/admin/faq", this::handleFaq);
         server.createContext("/api/admin/docs", this::handleDocs);
         server.createContext("/api/admin/config", this::handleConfig);
+        server.createContext("/api/admin/llm", this::handleLlm);
+        server.createContext("/api/admin/llm/test", this::handleLlmTest);
         server.createContext("/api/health", this::handleHealth);
         // 根路径兜底上下文："/" 同时承接未注册路径（最长前缀匹配优先命中上面的具体路径）
         server.createContext("/", this::handleRoot);
@@ -542,7 +545,8 @@ public class QaHttpServer {
                         JsonWriter.getText(body, "reviewText", ""),
                         JsonWriter.getBoolean(body, "modelEnabled", Boolean.TRUE),
                         JsonWriter.getInt(body, "maxContext", 10),
-                        JsonWriter.getString(body, "retrievalStrategy", QaConfig.STRATEGY_FAQ_FIRST));
+                        JsonWriter.getString(body, "retrievalStrategy", QaConfig.STRATEGY_FAQ_FIRST),
+                        JsonWriter.getBoolean(body, "generalAnswerEnabled", Boolean.FALSE));
                 sendJson(exchange, 200, ApiResponse.ok(configView(opsController.saveQaConfig(config))));
             } else {
                 sendJson(exchange, 405, ApiResponse.error(405, "Method Not Allowed"));
@@ -552,9 +556,73 @@ public class QaHttpServer {
         }
     }
 
+    /** 模型服务配置：GET 读取（密钥只回显掩码）/ POST 保存并即时生效。 */
+    private void handleLlm(HttpExchange exchange) throws IOException {
+        if (!authorized(exchange)) {
+            rejectUnauthorized(exchange);
+            return;
+        }
+        String method = exchange.getRequestMethod();
+        try {
+            if ("GET".equals(method)) {
+                sendJson(exchange, 200, ApiResponse.ok(llmView(opsController.loadLlmSettings())));
+            } else if ("POST".equals(method) || "PUT".equals(method)) {
+                String body = readBody(exchange);
+                LlmSettings incoming = new LlmSettings(
+                        JsonWriter.getString(body, "baseUrl", ""),
+                        JsonWriter.getString(body, "model", ""),
+                        JsonWriter.getString(body, "apiKey", ""),
+                        JsonWriter.getInt(body, "timeoutSeconds", 60),
+                        decimal(body, "temperature", 0.3));
+                sendJson(exchange, 200, ApiResponse.ok(llmView(opsController.saveLlmSettings(incoming))));
+            } else {
+                sendJson(exchange, 405, ApiResponse.error(405, "Method Not Allowed"));
+            }
+        } catch (Exception ex) {
+            sendJson(exchange, 500, ApiResponse.error(500, "模型配置操作失败：" + ex.getMessage()));
+        }
+    }
+
+    /** 模型服务连通性自检：POST，返回 ok / 首 token 时延 / 回复或错误原因。 */
+    private void handleLlmTest(HttpExchange exchange) throws IOException {
+        if (!authorized(exchange)) {
+            rejectUnauthorized(exchange);
+            return;
+        }
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            sendJson(exchange, 405, ApiResponse.error(405, "Method Not Allowed"));
+            return;
+        }
+        sendJson(exchange, 200, ApiResponse.ok(opsController.testLlm()));
+    }
+
+    /** 模型配置视图：密钥仅回显掩码，真实密钥不出服务端。 */
+    private Map<String, Object> llmView(LlmSettings settings) {
+        LlmSettings safe = settings == null ? LlmSettings.defaults() : settings.normalized();
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("baseUrl", safe.baseUrl());
+        view.put("model", safe.model());
+        view.put("apiKeyMasked", safe.maskedApiKey());
+        view.put("apiKeyConfigured", safe.enabled());
+        view.put("timeoutSeconds", safe.timeoutSeconds());
+        view.put("temperature", safe.temperature());
+        view.put("source", opsController.llmSource());
+        view.put("enabled", safe.enabled());
+        return view;
+    }
+
+    /** 读取 JSON 中的浮点字段（JsonWriter 未提供，按字符串转换）。 */
+    private static double decimal(String json, String field, double fallback) {
+        String raw = JsonWriter.getString(json, field, "");
+        try {
+            return raw == null || raw.isEmpty() ? fallback : Double.parseDouble(raw);
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
+    }
+
     /** FAQ 列表视图：关键词 / 分类 / 状态筛选，并给出统计口径。 */
-    private Map<String, Object> faqView(Map<String, String> params) {
-        String keyword = params.getOrDefault("keyword", "").trim();
+    private Map<String, Object> faqView(Map<String, String> params) {        String keyword = params.getOrDefault("keyword", "").trim();
         String category = params.getOrDefault("category", "").trim();
         String status = params.getOrDefault("status", "").trim();
         LocalDate today = LocalDate.now();
@@ -717,6 +785,7 @@ public class QaHttpServer {
         view.put("maxContext", value.maxContext());
         view.put("maxContextLimit", QaConfig.MAX_CONTEXT_LIMIT);
         view.put("retrievalStrategy", value.retrievalStrategy());
+        view.put("generalAnswerEnabled", value.generalAnswerEnabled());
         view.put("strategies", List.of(QaConfig.STRATEGY_FAQ_FIRST, QaConfig.STRATEGY_RAG_FIRST,
                 QaConfig.STRATEGY_FAQ_ONLY));
         return view;

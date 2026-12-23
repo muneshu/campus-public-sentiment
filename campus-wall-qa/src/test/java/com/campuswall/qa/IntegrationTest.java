@@ -17,6 +17,7 @@ import com.campuswall.qa.application.cache.SemanticCache;
 import com.campuswall.qa.application.feedback.FeedbackService;
 import com.campuswall.qa.application.index.KnowledgeIndexService;
 import com.campuswall.qa.application.knowledge.KnowledgeManageService;
+import com.campuswall.qa.application.knowledge.LlmConfigService;
 import com.campuswall.qa.application.knowledge.QaConfigService;
 import com.campuswall.qa.application.ops.OpsManageService;
 import com.campuswall.qa.application.pipeline.AuditCitationService;
@@ -32,12 +33,15 @@ import com.campuswall.qa.domain.model.Chunk;
 import com.campuswall.qa.domain.model.FaqEntry;
 import com.campuswall.qa.domain.model.IntentType;
 import com.campuswall.qa.domain.model.KnowledgeEntry;
+import com.campuswall.qa.domain.model.LlmSettings;
 import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.domain.model.Question;
 import com.campuswall.qa.domain.repository.RuleRepository;
 import com.campuswall.qa.infrastructure.audit.AuditAdapter;
+import com.campuswall.qa.infrastructure.llm.DeepSeekLlmClient;
 import com.campuswall.qa.infrastructure.llm.ModelGateway;
 import com.campuswall.qa.infrastructure.persistence.FileKnowledgeRepository;
+import com.campuswall.qa.infrastructure.persistence.FileLlmSettingsRepository;
 import com.campuswall.qa.infrastructure.persistence.FileQaConfigRepository;
 import com.campuswall.qa.infrastructure.persistence.FileRuleRepository;
 import com.campuswall.qa.infrastructure.persistence.InMemoryRepositories;
@@ -73,6 +77,8 @@ public final class IntegrationTest {
         kit.add("TC-SEED", "INFRA", this::knowledgeSeed);
         kit.add("TC-VECTOR", "INFRA", this::vectorIndexSearch);
         kit.add("TC-LLM", "INFRA", this::modelGatewayStream);
+        kit.add("TC-LLM-DEEPSEEK", "INFRA", this::deepSeekSseClient);
+        kit.add("TC-LLM-CONFIG", "OPS", this::llmSettingsRoundTrip);
         kit.add("TC-AUDIT", "INFRA", this::auditAdapter);
         kit.add("TC-RULES", "INFRA", this::rulesLibrary);
         kit.add("TC-RULES-HOT", "INFRA", this::rulesReload);
@@ -176,6 +182,96 @@ public final class IntegrationTest {
         TestKit.assertTrue(empty.toString().contains("没有找到"), "无知识应返回未找到话术");
 
         TestKit.assertEquals("test-model", gateway.getModel(), "model getter 应一致");
+    }
+
+    /**
+     * 真实模型客户端：用本地模拟 SSE 服务验证 DeepSeek 协议解析、鉴权头与密钥缺失时的降级信号。
+     */
+    private void deepSeekSseClient() {
+        com.sun.net.httpserver.HttpServer mock = null;
+        try {
+            mock = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            java.util.concurrent.atomic.AtomicReference<String> authorization = new java.util.concurrent.atomic.AtomicReference<>("");
+            mock.createContext("/chat/completions", exchange -> {
+                authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                String sse = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"图书馆\"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"8:00 开门\"}}]}\n\n"
+                        + "data: [DONE]\n\n";
+                byte[] bytes = sse.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (java.io.OutputStream os = exchange.getResponseBody()) {
+                    os.write(bytes);
+                }
+            });
+            mock.start();
+            int port = mock.getAddress().getPort();
+            LlmSettings settings = new LlmSettings("http://127.0.0.1:" + port, "deepseek-chat", "sk-test", 20, 0.2);
+            DeepSeekLlmClient client = new DeepSeekLlmClient(settings);
+            StringBuilder answer = new StringBuilder();
+            client.generateStream("[知识片段]\n<c1> 图书馆 8:00-22:00 开放\n[问题] 几点开门？", answer::append);
+            TestKit.assertEquals("图书馆8:00 开门", answer.toString(), "SSE 增量 token 应拼接为完整答案");
+            TestKit.assertEquals("Bearer sk-test", authorization.get(), "请求应携带 Bearer 鉴权头");
+
+            TestKit.assertThrows(IllegalStateException.class,
+                    () -> new DeepSeekLlmClient(LlmSettings.defaults()).generateStream("测试", token -> {
+                    }),
+                    "未配置 API Key 时应抛错，由编排层降级为原文摘要");
+        } catch (Exception ex) {
+            throw new RuntimeException(ex);
+        } finally {
+            if (mock != null) {
+                mock.stop(0);
+            }
+        }
+    }
+
+    /**
+     * 模型配置：字段兜底裁剪、密钥掩码、文件持久化，以及后台二次保存不清空密钥。
+     */
+    private void llmSettingsRoundTrip() {
+        LlmSettings defaults = LlmSettings.defaults();
+        TestKit.assertFalse(defaults.enabled(), "出厂默认未接入模型");
+        TestKit.assertEquals("****", new LlmSettings("", "", "sk-1234", 0, 9).normalized().maskedApiKey(),
+                "短密钥应整体掩码");
+        LlmSettings normalized = new LlmSettings("https://api.deepseek.com/", "", "sk-abcdefgh1234", 999, 5).normalized();
+        TestKit.assertEquals("https://api.deepseek.com", normalized.baseUrl(), "服务地址末尾斜杠应去掉");
+        TestKit.assertEquals("deepseek-chat", normalized.model(), "空模型名回退默认");
+        TestKit.assertEquals(60, normalized.timeoutSeconds(), "超时越界回退默认 60 秒");
+        TestKit.assertEquals(0.3, normalized.temperature(), "温度越界回退默认 0.3");
+        TestKit.assertEquals("sk-a****1234", normalized.maskedApiKey(), "长密钥应保留首尾各 4 位");
+
+        java.nio.file.Path file = null;
+        try {
+            file = java.nio.file.Files.createTempFile("llm-settings", ".properties");
+            java.nio.file.Files.deleteIfExists(file);
+            FileLlmSettingsRepository repository = new FileLlmSettingsRepository(file);
+            LlmSettings saved = repository.save(
+                    new LlmSettings("https://api.deepseek.com", "deepseek-chat", "sk-abcdefgh1234", 45, 0.2));
+            TestKit.assertTrue(saved.enabled(), "保存后应视为已接入");
+            TestKit.assertEquals("sk-abcdefgh1234", repository.load().apiKey(), "密钥应落文件并可读回");
+            TestKit.assertEquals(45, repository.load().timeoutSeconds(), "超时应落文件");
+
+            LlmConfigService service = new LlmConfigService();
+            service.setRepository(repository);
+            LlmSettings kept = service.save(
+                    new LlmSettings("https://api.deepseek.com", "deepseek-chat", "", 45, 0.2));
+            TestKit.assertEquals("sk-abcdefgh1234", kept.apiKey(), "密钥留空应沿用原值");
+            LlmSettings masked = service.save(
+                    new LlmSettings("https://api.deepseek.com", "deepseek-chat", "sk-a****1234", 45, 0.2));
+            TestKit.assertEquals("sk-abcdefgh1234", masked.apiKey(), "回传掩码不应覆盖真实密钥");
+        } catch (java.io.IOException ex) {
+            throw new RuntimeException(ex);
+        } finally {
+            if (file != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(file);
+                } catch (java.io.IOException ignored) {
+                    // 临时文件清理失败不影响用例结论
+                }
+            }
+        }
     }
 
     private void auditAdapter() {
@@ -486,7 +582,7 @@ public final class IntegrationTest {
             TestKit.assertEquals(QaConfig.STRATEGY_FAQ_FIRST, defaults.retrievalStrategy(),
                     "默认检索策略应为 faq-first");
 
-            QaConfig saved = repo.save(new QaConfig("暂未收录，请联系学生事务大厅。", "", "", false, 3, "faq-only"));
+            QaConfig saved = repo.save(new QaConfig("暂未收录，请联系学生事务大厅。", "", "", false, 3, "faq-only", false));
             TestKit.assertEquals("暂未收录，请联系学生事务大厅。", saved.refusalText(), "自定义拒答话术应保存");
             TestKit.assertTrue(saved.rejectText().contains("违规"), "空拦截话术应回退默认值");
             TestKit.assertEquals(3, saved.maxContext(), "最大上下文应落盘");
@@ -505,7 +601,7 @@ public final class IntegrationTest {
             vectorIndex.upsert(seed);
 
             var configRepo = new InMemoryRepositories.InMemoryQaConfigRepository();
-            configRepo.save(new QaConfig("暂未收录，请联系学生事务大厅。", "", "", true, 10, "faq-only"));
+            configRepo.save(new QaConfig("暂未收录，请联系学生事务大厅。", "", "", true, 10, "faq-only", false));
             qaService.setQaConfigRepository(configRepo);
 
             var knowledgeRepo = new InMemoryRepositories.InMemoryKnowledgeRepository();
@@ -526,7 +622,7 @@ public final class IntegrationTest {
             TestKit.assertFalse(Boolean.TRUE.equals(hit.isFallback()), "FAQ 直出不应为兜底");
 
             // 关闭模型：命中知识库时直接返回原文摘要，仍带出处
-            configRepo.save(new QaConfig("", "", "", false, 5, "faq-first"));
+            configRepo.save(new QaConfig("", "", "", false, 5, "faq-first", false));
             AnswerResp summary = qaService.ask(new QuestionReq("s-cfg-3", "u-cfg", "图书馆开放时间", null, null, Map.of()));
             TestKit.assertTrue(summary.answerText().contains("模型生成已关闭"), "关闭模型后应返回知识库原文摘要");
             TestKit.assertFalse(summary.citationList().isEmpty(), "摘要回答仍应带知识出处");

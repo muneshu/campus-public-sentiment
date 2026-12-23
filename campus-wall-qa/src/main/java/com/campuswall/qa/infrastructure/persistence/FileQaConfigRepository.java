@@ -34,7 +34,8 @@ public class FileQaConfigRepository implements QaConfigRepository {
             "#   review-text        转人工话术（需人工复核时返回）",
             "#   model-enabled      模型开关 true / false（关闭后仅输出知识库原文摘要）",
             "#   max-context        最大上下文：注入 Prompt 的历史条数 1~50",
-            "#   retrieval-strategy 检索策略 faq-first / rag-first / faq-only"
+            "#   retrieval-strategy 检索策略 faq-first / rag-first / faq-only",
+            "#   general-answer-enabled 知识不足时是否允许模型通用作答 true / false"
     );
 
     private final Path explicitPath;
@@ -96,6 +97,7 @@ public class FileQaConfigRepository implements QaConfigRepository {
         sb.append("model-enabled=").append(saved.modelEnabled()).append('\n');
         sb.append("max-context=").append(saved.maxContext()).append('\n');
         sb.append("retrieval-strategy=").append(saved.retrievalStrategy()).append('\n');
+        sb.append("general-answer-enabled=").append(saved.generalAnswerEnabled()).append('\n');
         try {
             Path parent = path.getParent();
             if (parent != null) {
@@ -147,6 +149,7 @@ public class FileQaConfigRepository implements QaConfigRepository {
         boolean modelEnabled = base.modelEnabled();
         int maxContext = base.maxContext();
         String strategy = base.retrievalStrategy();
+        boolean generalAnswer = base.generalAnswerEnabled();
         for (String line : lines) {
             String text = line == null ? "" : line.trim();
             if (text.isEmpty() || text.startsWith("#")) {
@@ -165,12 +168,13 @@ public class FileQaConfigRepository implements QaConfigRepository {
                 case "model-enabled" -> modelEnabled = "true".equalsIgnoreCase(value);
                 case "max-context" -> maxContext = parseInt(value, maxContext);
                 case "retrieval-strategy" -> strategy = value.isEmpty() ? strategy : value;
+                case "general-answer-enabled" -> generalAnswer = "true".equalsIgnoreCase(value);
                 default -> {
                     // 未知配置项忽略，保证向后兼容
                 }
             }
         }
-        return new QaConfig(refusal, reject, review, modelEnabled, maxContext, strategy).normalized();
+        return new QaConfig(refusal, reject, review, modelEnabled, maxContext, strategy, generalAnswer).normalized();
     }
 
     private static int parseInt(String value, int fallback) {
