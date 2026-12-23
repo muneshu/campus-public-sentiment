@@ -4,7 +4,7 @@ import { engineStatus, moderateText, hotnessBatch, reloadEngine, analyzeEmotion 
 import { analyzeSemantics, aiStatus, kbHealth, searchKnowledge, askKnowledge } from './ai.js';
 import { getRankings, topicPosts, invalidateRankings, normalizeWindow } from './rankings.js';
 import { buildTwinOverview, getTwinZone, normalizeTwinWindow } from './twin.js';
-import { handleOpinionApi } from './opinion.js';
+import { handleOpinionApi, recordEvent } from './opinion.js';
 import {
   readRules,
   writeRules,
@@ -619,6 +619,20 @@ export async function handleApi(req, res, url) {
       )
       .get(Number(postMatch[1]));
     if (!row) return send(res, 404, { error: '动态不存在或未公开' });
+    // 舆情分析：浏览行为入队（同一用户 10 分钟内在分析模块计一次）
+    try {
+      const actor = viewerId ? `u${viewerId}` : `ip${req.socket.remoteAddress || 'local'}`;
+      const slot = Math.floor(Date.now() / (10 * 60 * 1000));
+      recordEvent({
+        eventId: `view:${row.id}:${actor}:${slot}`,
+        postId: row.id,
+        zone: row.zone,
+        userId: actor,
+        behaviorType: 'view'
+      });
+    } catch {
+      // 埋点失败不影响详情读取
+    }
     return send(res, 200, postOut(row, viewerId, likedSetFor(viewerId)));
   }
 
@@ -629,7 +643,7 @@ export async function handleApi(req, res, url) {
     }
     const postId = Number(shareMatch[1]);
     const post = db
-      .prepare("SELECT id FROM posts WHERE id = ? AND status = 'published'")
+      .prepare("SELECT id, zone FROM posts WHERE id = ? AND status = 'published'")
       .get(postId);
     if (!post) return send(res, 404, { error: '动态不存在' });
 
@@ -637,6 +651,20 @@ export async function handleApi(req, res, url) {
     const { share_count: shareCount } = db
       .prepare('SELECT share_count FROM posts WHERE id = ?')
       .get(postId);
+    // 舆情分析：转发行为入队（同一用户 24 小时内在分析模块计一次）
+    try {
+      const viewer = currentUser(req);
+      const actor = viewer ? `u${viewer.uid}` : `ip${req.socket.remoteAddress || 'local'}`;
+      recordEvent({
+        eventId: `repost:${postId}:${actor}:${Date.now()}`,
+        postId,
+        zone: post.zone,
+        userId: actor,
+        behaviorType: 'repost'
+      });
+    } catch {
+      // 埋点失败不影响分享计数
+    }
     return send(res, 200, { shareCount });
   }
 

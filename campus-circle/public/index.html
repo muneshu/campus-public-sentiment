@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>校园圈 · 校园实时动态与数字孪生</title>
-  <meta name="description" content="校园圈一体化控制台：信息流、舆情看板、话题热榜、审核台与数字孪生沙盘在同一页面切换，数据由 C++ 规则引擎与 Python 语义服务共同驱动。">
+  <meta name="description" content="校园圈一体化控制台：信息流、舆情分析、话题热榜、审核台与数字孪生沙盘在同一页面切换，数据由 C++ 规则引擎与 Python 语义服务共同驱动。">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -17,7 +17,7 @@
 
       <nav class="topnav" id="topnav" aria-label="主导航">
         <button class="topnav__item is-active" type="button" data-view="feed">信息流</button>
-        <button class="topnav__item" type="button" data-view="analytics">舆情看板</button>
+        <button class="topnav__item" type="button" data-view="analytics">舆情分析</button>
         <button class="topnav__item" type="button" data-view="rankings">热榜</button>
         <button class="topnav__item" type="button" data-view="admin">审核台</button>
         <button class="topnav__item" type="button" data-view="twin">数字孪生</button>
@@ -142,75 +142,137 @@
     </main>
   </section>
 
-  <!-- ================= 舆情看板 ================= -->
+  <!-- ================= 舆情分析 ================= -->
   <section class="view" data-view="analytics" hidden>
     <main class="shell shell--wide">
-      <section class="pagehead">
-        <p class="pagehead__kicker">舆情数据分析</p>
-        <h1>校园情绪与热点，一屏看清</h1>
-        <p class="pagehead__sub">C++ 引擎负责规则风控、情绪判定与热度计算，Python 语义服务识别反讽、话题与意图并修正情绪结论；看板汇总全部结果。</p>
+      <section class="pagehead op-head">
+        <div>
+          <p class="pagehead__kicker">模块 5.2 · 校园舆情数据分析</p>
+          <h1>有多少人在说、什么情绪、哪条正在变热</h1>
+          <p class="pagehead__sub">数据来自发帖、点赞、评论、转发与浏览行为流，统计口径在后台固定。C++ 引擎负责热度计算与词典情绪，Python 语义服务补充反讽识别、话题归类与情绪修正。</p>
+        </div>
+        <div class="op-head__side">
+          <span class="envtag" id="opDelayTag">数据延迟 12s</span>
+          <span class="envtag" id="opSyncTag">每 30 秒刷新</span>
+        </div>
       </section>
 
-      <section class="statrow" id="statRow"></section>
+      <div class="op-subnav" id="opTabs" role="tablist" aria-label="舆情分析视图">
+        <button class="op-subnav__item is-active" type="button" data-panel="overview" role="tab" aria-selected="true">数据概览</button>
+        <button class="op-subnav__item" type="button" data-panel="emotion" role="tab" aria-selected="false">情绪分析</button>
+        <button class="op-subnav__item" type="button" data-panel="hotspots" role="tab" aria-selected="false">热点榜单</button>
+        <a class="op-subnav__link" href="#twin">孪生沙盘 ↗</a>
+        <span class="op-subnav__meta" id="opMeta">口径：发布量含审核通过内容</span>
+      </div>
 
-      <div class="dash-grid">
+      <div class="op-toolbar">
+        <div class="tabs" id="opWindowTabs" role="tablist" aria-label="统计窗口">
+          <button class="tab" type="button" data-window="30m" role="tab">30 分钟</button>
+          <button class="tab is-active" type="button" data-window="24h" role="tab">24 小时</button>
+          <button class="tab" type="button" data-window="7d" role="tab">7 天</button>
+        </div>
+        <div class="op-zonefilter" id="opZoneFilter" role="group" aria-label="区域筛选"></div>
+        <div class="op-toolbar__end">
+          <a class="op-export-link" id="opExportLink" hidden></a>
+          <button class="btn btn--sm btn--ghost" id="opExportBtn" type="button">导出 CSV</button>
+        </div>
+      </div>
+
+      <!-- 数据概览 -->
+      <div class="op-panel" data-panel="overview">
+        <section class="statrow op-kpis" id="opKpis"></section>
+
         <section class="panel">
           <div class="panel__head">
-            <h2>情绪分布</h2>
-            <span>全部已发布动态</span>
+            <h2>分时发帖量</h2>
+            <span id="opTrendMeta"></span>
           </div>
-          <div class="sentimentbar" id="sentimentBar"></div>
-          <div class="sentimentlegend" id="sentimentLegend"></div>
-          <p class="panel__note" id="sentimentNote"></p>
+          <div class="op-trend" id="opTrend"></div>
+          <div class="op-trendlegend">
+            <span><i class="op-dot op-dot--post"></i> 发布量</span>
+            <span><i class="op-dot op-dot--neg"></i> 其中负面</span>
+            <span class="op-trendlegend__hint">悬停柱子查看该时段的发布量、互动量与负面数量</span>
+          </div>
+          <p class="panel__note" id="opTrendNote"></p>
         </section>
 
         <section class="panel">
           <div class="panel__head">
-            <h2>风险等级</h2>
-            <span>规则引擎判定</span>
+            <h2>区域热度排行（同一统计窗口）</h2>
+            <span id="opZoneMeta">热度最高区块恒为 100</span>
           </div>
-          <div class="riskbars" id="riskBars"></div>
+          <div class="op-zonetable" id="opZoneTable"></div>
+          <p class="panel__note" id="opZoneNote"></p>
         </section>
       </div>
 
-      <section class="panel">
-        <div class="panel__head">
-          <h2>24 小时发帖趋势</h2>
-          <span id="trendMeta"></span>
-        </div>
-        <div class="chart" id="trendChart"></div>
-        <p class="panel__note">柱高为每小时发帖量，柱底红色部分为负面情绪动态。</p>
-      </section>
+      <!-- 情绪分析 -->
+      <div class="op-panel" data-panel="emotion" hidden>
+        <div class="op-emotion-grid">
+          <section class="panel op-donut-panel">
+            <div class="panel__head">
+              <h2>整体情绪分布</h2>
+              <span id="opEmotionMeta"></span>
+            </div>
+            <div class="op-donut" id="opDonut"></div>
+            <div class="op-legend" id="opDonutLegend"></div>
+            <p class="panel__note" id="opEmotionNote"></p>
+          </section>
 
-      <section class="panel">
-        <div class="panel__head">
-          <h2>AI 语义洞察</h2>
-          <span id="aiMeta">Python 语义服务</span>
+          <section class="panel">
+            <div class="panel__head">
+              <h2>区域情绪对比</h2>
+              <span>条形长度 = 内容量 · 点击区块查看切片</span>
+            </div>
+            <div class="op-regionlist" id="opRegionList"></div>
+            <p class="panel__note" id="opRegionNote"></p>
+          </section>
         </div>
-        <div class="statrow statrow--inline" id="aiStats"></div>
-        <div class="riskbars" id="aiTopics"></div>
-        <p class="panel__note" id="aiNote"></p>
-      </section>
 
-      <div class="dash-grid">
+        <section class="panel" id="opZoneDetail" hidden></section>
+
         <section class="panel">
           <div class="panel__head">
-            <h2>区块热度</h2>
-            <span>按互动量排序</span>
+            <h2>待关注内容</h2>
+            <span id="opAttentionMeta"></span>
           </div>
-          <div class="zonetable" id="zoneTable"></div>
+          <div class="op-attention" id="opAttentionList"></div>
+          <p class="panel__note">只收录负面情绪内容，按风险等级与传播速度排序；点击条目展开判定依据、传播速度与建议处置。</p>
         </section>
 
         <section class="panel">
           <div class="panel__head">
-            <h2>热点动态 Top 5</h2>
-            <span id="hotMeta"></span>
+            <h2>语义判定与话题分布</h2>
+            <span id="opAiMeta">Python 语义服务</span>
           </div>
-          <ol class="hotlist" id="hotList"></ol>
+          <div class="op-ai-grid" id="opAiStats"></div>
+          <div class="op-topicbars" id="opTopicBars"></div>
+          <p class="panel__note" id="opAiNote"></p>
         </section>
       </div>
 
-      <p class="dashfoot" id="dashFoot"></p>
+      <!-- 热点榜单 -->
+      <div class="op-panel" data-panel="hotspots" hidden>
+        <section class="panel">
+          <div class="panel__head">
+            <h2>热点事件榜</h2>
+            <span id="opHotMeta">双阈值 · 每 60 秒重算</span>
+          </div>
+          <div class="op-criteria" id="opCriteria"></div>
+          <ol class="op-hotlist" id="opHotList"></ol>
+          <p class="panel__note">双阈值：增速 ≥3 倍上一周期基线且加权互动 ≥50；同区块相似事件 30 分钟冷却合并；点击条目展开事件摘要。</p>
+        </section>
+
+        <section class="panel">
+          <div class="panel__head">
+            <h2>榜单与沙盘同源</h2>
+            <span>同一份热点事件数据</span>
+          </div>
+          <div class="op-hot-twin" id="opHotTwin"></div>
+        </section>
+      </div>
+
+      <p class="dashfoot" id="opFoot"></p>
     </main>
   </section>
 

@@ -1,6 +1,6 @@
 const VIEWS = {
   feed: { title: '校园圈 · 校园实时动态', script: '/app.js' },
-  analytics: { title: '校园圈 · 舆情看板', script: '/analytics.js' },
+  analytics: { title: '校园圈 · 舆情分析', script: '/analytics.js' },
   rankings: { title: '校园圈 · 热榜', script: '/rankings.js' },
   admin: { title: '校园圈 · 审核台', script: '/admin.js' },
   twin: { title: '校园圈 · 数字孪生沙盘', script: '/twin.js' },
