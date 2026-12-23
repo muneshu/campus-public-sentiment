@@ -3,6 +3,7 @@ package com.campuswall.qa.support;
 import com.campuswall.qa.api.contract.IAudit;
 import com.campuswall.qa.api.contract.ILLMClient;
 import com.campuswall.qa.api.contract.IRetriever;
+import com.campuswall.qa.api.contract.IWebKnowledge;
 import com.campuswall.qa.domain.model.AuditResult;
 import com.campuswall.qa.domain.model.AuditStatus;
 import com.campuswall.qa.domain.model.Chunk;
@@ -83,6 +84,27 @@ public final class Fakes {
             for (String token : answer.split(" ")) {
                 onToken.accept(token + " ");
             }
+        }
+    }
+
+    /** 可脚本化的联网知识源：由用例决定返回哪些网页片段。 */
+    public static final class StubWebKnowledge implements IWebKnowledge {
+
+        private List<Chunk> chunks = new ArrayList<>();
+        private String lastQuestion;
+
+        public void setChunks(List<Chunk> chunks) {
+            this.chunks = chunks == null ? new ArrayList<>() : chunks;
+        }
+
+        public String lastQuestion() {
+            return lastQuestion;
+        }
+
+        @Override
+        public List<Chunk> lookup(String question) {
+            this.lastQuestion = question;
+            return chunks;
         }
     }
 

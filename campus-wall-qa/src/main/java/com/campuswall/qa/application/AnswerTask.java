@@ -3,6 +3,7 @@ package com.campuswall.qa.application;
 import com.campuswall.qa.api.contract.FaqAnswer;
 import com.campuswall.qa.api.contract.IAudit;
 import com.campuswall.qa.api.contract.IStrongRules;
+import com.campuswall.qa.api.contract.IWebKnowledge;
 import com.campuswall.qa.api.dto.AnswerResp;
 import com.campuswall.qa.application.cache.SemanticCache;
 import com.campuswall.qa.application.pipeline.AuditCitationService;
@@ -77,6 +78,8 @@ public class AnswerTask {
     private IStrongRules ruleLibrary;
     /** 问答配置仓储（拒答话术 / 模型开关 / 最大上下文 / 检索策略），可为空。 */
     private QaConfigRepository qaConfigRepository;
+    /** 联网知识源（知识库未命中时抓取官网等公开页面），可为空。 */
+    private IWebKnowledge webKnowledge;
 
     public AnswerTask(String sessionId, String text) {
         this.sessionId = sessionId;
@@ -155,10 +158,23 @@ public class AnswerTask {
             return;
         }
 
-        // R4：候选数 < K 或最高分 < 0.35 → 知识不足
-        if (!hasEnough(candidates)) {
-            // 知识不足但允许通用作答：调用模型基于公开常识回答，并显式标注仅供参考
+        // 统计类问题（人数 / 规模 / 面积 / 藏书等）：先联网补充官网等权威资料，与本地候选合并
+        boolean webBoosted = false;
+        if (needsWebLookup()) {
+            List<Chunk> web = webLookup();
+            // 仅采纳相关度足够高的网络片段，避免弱相关内容干扰本地知识
+            if (!web.isEmpty() && web.get(0).getScore() >= WEB_MIN_SCORE) {
+                List<Chunk> merged = new ArrayList<>(web);
+                merged.addAll(candidates);
+                candidates = merged;
+                webBoosted = true;
+            }
+        }
+
+        // R4：候选数 < K 或最高分 < 0.35 → 知识不足（已采纳权威网络资料时直接生成）
+        if (!hasEnough(candidates) && !webBoosted) {
             if (config.generalAnswerEnabled() && config.modelEnabled() && generalReply(context, config)) {
+                // 知识不足且联网无果：调用模型基于公开常识回答，并显式标注仅供参考
                 recordUnsolved("general-answer, candidates=" + candidates.size());
                 return;
             }
@@ -242,6 +258,48 @@ public class AnswerTask {
             cache.put(cacheKey(), answer);
         }
         transition(TaskState.COMPLETED);
+    }
+
+    /** 网络片段采纳阈值：低于该相关度的联网结果不进入上下文。 */
+    private static final float WEB_MIN_SCORE = 0.60f;
+
+    /** 联网检索触发词：统计类问题本地知识库通常缺数据，优先补充官网等权威页面。 */
+    private static final List<String> WEB_TRIGGERS = List.of(
+            "多少", "人数", "规模", "面积", "占地", "师生", "学生数", "教职工",
+            "藏书", "馆藏", "排名", "比例", "几万", "多少人");
+
+    /** 问题是否属于统计类（需要联网补充权威数据）。 */
+    private boolean needsWebLookup() {
+        if (question == null || question.getRewritten() == null) {
+            return false;
+        }
+        String text = question.getRewritten();
+        for (String trigger : WEB_TRIGGERS) {
+            if (text.contains(trigger)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 注入联网知识源（知识库未命中时补充官网等公开资料）。 */
+    public void setWebKnowledge(IWebKnowledge webKnowledge) {
+        this.webKnowledge = webKnowledge;
+    }
+
+    /** 联网检索：异常或超时视为无结果，不阻断问答主流程。 */
+    private List<Chunk> webLookup() {
+        IWebKnowledge source = webKnowledge;
+        if (source == null || question == null) {
+            return List.of();
+        }
+        try {
+            List<Chunk> chunks = source.lookup(question.getRewritten());
+            return chunks == null ? List.of() : chunks;
+        } catch (RuntimeException ex) {
+            LOGGER.log(Level.WARNING, "联网检索失败：" + ex.getMessage(), ex);
+            return List.of();
+        }
     }
 
     /** 注入问答强规则库（FAQ 强命中与业务硬约束）。 */

@@ -47,6 +47,8 @@ public final class QaPipelineTest {
         private IntentType intent = IntentType.FACT;
         /** 可选：注入问答配置仓储（默认不注入，走出厂配置）。 */
         private QaConfigRepository configRepository;
+        /** 联网知识源替身（默认返回空，按用例注入片段）。 */
+        private final Fakes.StubWebKnowledge web = new Fakes.StubWebKnowledge();
 
         private AnswerTask task(String sessionId, String text) {
             AnswerTask task = new AnswerTask(sessionId, text);
@@ -69,6 +71,7 @@ public final class QaPipelineTest {
             task.setFeedbackRepository(feedbacks);
             task.setResponseAssembler(new ResponseAssembler());
             task.setQaConfigRepository(configRepository);
+            task.setWebKnowledge(web);
             return task;
         }
     }
@@ -163,6 +166,24 @@ public final class QaPipelineTest {
             task.run();
             TestKit.assertEquals(TaskState.BLOCKED, task.getState(), "审核未放行应置为已拦截");
             TestKit.assertTrue(Boolean.TRUE.equals(task.getAnswer().getIsFallback()), "拦截话术应标记为兜底");
+        });
+
+        kit.add("TC-WEB", "R4", () -> {
+            Wiring w = new Wiring();
+            w.chunks = List.of();
+            w.configRepository = stubConfig(true);
+            Chunk snippet = Fakes.chunk("web-1", "https://www.cumt.edu.cn/xxgk/xxjj.htm",
+                    "学校有全日制普通本科生24000余人，各类博士、硕士研究生15000余人；有教职工3780余人。", 0.85f);
+            snippet.setTitle("中国矿业大学 · 学校简介");
+            snippet.setSourceUrl("https://www.cumt.edu.cn/xxgk/xxjj.htm");
+            snippet.setSourceType("WEB");
+            w.web.setChunks(List.of(snippet));
+            AnswerTask task = w.task("s-web-1", "矿大有多少师生");
+            task.run();
+            TestKit.assertEquals(TaskState.COMPLETED, task.getState(), "联网命中后应生成回答");
+            TestKit.assertFalse(task.getAnswer().citations().isEmpty(), "联网资料应形成引用");
+            TestKit.assertEquals("https://www.cumt.edu.cn/xxgk/xxjj.htm",
+                    task.getAnswer().citations().get(0).getPostUrl(), "引用应指向官网来源");
         });
 
         kit.add("TC-GENERAL", "R4", () -> {

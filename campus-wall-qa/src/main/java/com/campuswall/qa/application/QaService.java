@@ -3,6 +3,7 @@ package com.campuswall.qa.application;
 import com.campuswall.qa.api.contract.IAudit;
 import com.campuswall.qa.api.contract.IQAService;
 import com.campuswall.qa.api.contract.IStrongRules;
+import com.campuswall.qa.api.contract.IWebKnowledge;
 import com.campuswall.qa.api.dto.AnswerResp;
 import com.campuswall.qa.api.dto.QuestionReq;
 import com.campuswall.qa.application.cache.SemanticCache;
@@ -43,6 +44,8 @@ public class QaService implements IQAService, AnswerTaskFactory {
     private IStrongRules ruleLibrary;
     /** 问答配置仓储（拒答话术 / 模型开关 / 最大上下文 / 检索策略，可选）。 */
     private QaConfigRepository qaConfigRepository;
+    /** 联网知识源（知识库未命中时的公开网页补充，可选）。 */
+    private IWebKnowledge webKnowledge;
     private SemanticCache cache;
 
     @Override
@@ -76,6 +79,7 @@ public class QaService implements IQAService, AnswerTaskFactory {
         task.setResponseAssembler(responseAssembler);
         task.setRuleLibrary(ruleLibrary);
         task.setQaConfigRepository(qaConfigRepository);
+        task.setWebKnowledge(webKnowledge);
         return task;
     }
 
@@ -124,6 +128,11 @@ public class QaService implements IQAService, AnswerTaskFactory {
 
     public void setLlmStream(LlmStreamService llmStream) {
         this.llmStream = llmStream;
+    }
+
+    /** 注入联网知识源（知识库未命中时补充官网等公开资料）。 */
+    public void setWebKnowledge(IWebKnowledge webKnowledge) {
+        this.webKnowledge = webKnowledge;
     }
 
     public void setCitationService(AuditCitationService citationService) {

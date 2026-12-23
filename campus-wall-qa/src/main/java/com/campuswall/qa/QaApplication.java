@@ -38,6 +38,7 @@ import com.campuswall.qa.infrastructure.persistence.InMemoryRepositories;
 import com.campuswall.qa.infrastructure.persistence.KnowledgeBaseSeeder;
 import com.campuswall.qa.infrastructure.retrieval.RetrievalService;
 import com.campuswall.qa.infrastructure.retrieval.VectorIndex;
+import com.campuswall.qa.infrastructure.web.WebKnowledgeFetcher;
 
 import java.util.List;
 import java.util.Map;
@@ -106,6 +107,10 @@ public final class QaApplication {
                 templateGateway.generateStream(prompt, onToken);
             }
         }));
+        // 联网检索：知识库未命中时抓取学校官网等公开页面（-Dqa.web.enabled=false 可关闭）
+        boolean webEnabled = !"false".equalsIgnoreCase(System.getProperty("qa.web.enabled", "true"));
+        qaService.setWebKnowledge(webEnabled ? new WebKnowledgeFetcher() : null);
+        System.out.println("联网检索   : " + (webEnabled ? "已启用（官网等公开页面，30 分钟缓存）" : "已关闭"));
         qaService.setCitationService(new AuditCitationService());
         AuditAdapter auditAdapter = new AuditAdapter();
         QaRuleLibrary strongRules = new QaRuleLibrary();
