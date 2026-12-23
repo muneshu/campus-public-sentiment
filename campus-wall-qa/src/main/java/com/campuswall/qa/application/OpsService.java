@@ -1,8 +1,13 @@
 package com.campuswall.qa.application;
 
 import com.campuswall.qa.application.index.KnowledgeIndexService;
+import com.campuswall.qa.application.knowledge.KnowledgeManageService;
+import com.campuswall.qa.application.knowledge.QaConfigService;
 import com.campuswall.qa.application.ops.OpsManageService;
+import com.campuswall.qa.domain.model.FaqEntry;
 import com.campuswall.qa.domain.model.Feedback;
+import com.campuswall.qa.domain.model.KnowledgeEntry;
+import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.domain.repository.RuleRepository;
 
 import java.util.List;
@@ -16,6 +21,8 @@ public class OpsService {
 
     private OpsManageService opsManageService;
     private KnowledgeIndexService indexService;
+    private KnowledgeManageService knowledgeManageService;
+    private QaConfigService qaConfigService;
 
     /** 管理指令入口，按指令类型分派（规则维护 / 未解决处理 / 重新索引 / 统计）。 */
     public String handle(String command) {
@@ -33,6 +40,26 @@ public class OpsService {
         return opsManageService.hotUpdateRules(rules);
     }
 
+    /** UC-06：违禁词库全量列表。 */
+    public List<RuleRepository.SensitiveRule> listRules() {
+        return opsManageService.listRules();
+    }
+
+    /** UC-06：新增或更新词条。 */
+    public RuleRepository.SensitiveRule saveRule(RuleRepository.SensitiveRule rule) {
+        return opsManageService.saveRule(rule);
+    }
+
+    /** UC-06：删除词条。 */
+    public boolean removeRule(String ruleId) {
+        return opsManageService.removeRule(ruleId);
+    }
+
+    /** UC-06：违禁词命中预览。 */
+    public List<String> matchWords(String text) {
+        return opsManageService.matchWords(text);
+    }
+
     /** UC-05 处理未解决问答：查看队列。 */
     public List<Feedback> listUnsolved(int page, int size) {
         return opsManageService.listUnsolved(page, size);
@@ -48,11 +75,86 @@ public class OpsService {
         return opsManageService.statistics();
     }
 
+    /** 热门问题：按提问次数取 Top N。 */
+    public List<String> hotQuestions(int limit) {
+        return opsManageService.hotQuestions(limit);
+    }
+
     public void setOpsManageService(OpsManageService opsManageService) {
         this.opsManageService = opsManageService;
     }
 
     public void setIndexService(KnowledgeIndexService indexService) {
         this.indexService = indexService;
+    }
+
+    public void setKnowledgeManageService(KnowledgeManageService knowledgeManageService) {
+        this.knowledgeManageService = knowledgeManageService;
+    }
+
+    public void setQaConfigService(QaConfigService qaConfigService) {
+        this.qaConfigService = qaConfigService;
+    }
+
+    // ---------------------------------------------------------------- 知识库管理
+
+    /** 知识库管理：FAQ 全量列表。 */
+    public List<FaqEntry> listFaqs() {
+        return knowledgeManageService == null ? List.of() : knowledgeManageService.listFaqs();
+    }
+
+    /** 知识库管理：新增或更新 FAQ（保存即命中）。 */
+    public FaqEntry saveFaq(FaqEntry entry) {
+        return require(knowledgeManageService).saveFaq(entry);
+    }
+
+    /** 知识库管理：删除 FAQ。 */
+    public boolean removeFaq(String faqId) {
+        return knowledgeManageService != null && knowledgeManageService.removeFaq(faqId);
+    }
+
+    /** 知识库管理：知识文档全量列表。 */
+    public List<KnowledgeEntry> listDocs() {
+        return knowledgeManageService == null ? List.of() : knowledgeManageService.listDocs();
+    }
+
+    /** 知识库管理：新增或更新文档（保存后重建索引）。 */
+    public KnowledgeEntry saveDoc(KnowledgeEntry entry) {
+        return require(knowledgeManageService).saveDoc(entry);
+    }
+
+    /** 知识库管理：下架文档（删除后重建索引）。 */
+    public boolean removeDoc(String docId) {
+        return knowledgeManageService != null && knowledgeManageService.removeDoc(docId);
+    }
+
+    /** 知识库管理：手动重建检索索引。 */
+    public String rebuildKnowledgeIndex() {
+        return require(knowledgeManageService).rebuildIndex();
+    }
+
+    /** 知识库管理：管理端维护的切片条数。 */
+    public int managedChunkCount() {
+        return knowledgeManageService == null ? 0 : knowledgeManageService.managedChunkCount();
+    }
+
+    // ---------------------------------------------------------------- 问答配置
+
+    /** 问答配置：读取当前配置。 */
+    public QaConfig loadQaConfig() {
+        return qaConfigService == null ? QaConfig.defaults() : qaConfigService.load();
+    }
+
+    /** 问答配置：保存配置。 */
+    public QaConfig saveQaConfig(QaConfig config) {
+        return require(qaConfigService).save(config);
+    }
+
+    /** 装配校验：未装配的服务直接拒绝写操作，避免静默失败。 */
+    private static <T> T require(T service) {
+        if (service == null) {
+            throw new IllegalStateException("管理服务未装配");
+        }
+        return service;
     }
 }

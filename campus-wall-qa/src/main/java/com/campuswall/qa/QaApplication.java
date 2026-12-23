@@ -13,6 +13,8 @@ import com.campuswall.qa.application.RequestDispatcher;
 import com.campuswall.qa.application.RequestValidator;
 import com.campuswall.qa.application.feedback.FeedbackService;
 import com.campuswall.qa.application.index.KnowledgeIndexService;
+import com.campuswall.qa.application.knowledge.KnowledgeManageService;
+import com.campuswall.qa.application.knowledge.QaConfigService;
 import com.campuswall.qa.application.ops.OpsManageService;
 import com.campuswall.qa.application.pipeline.AuditCitationService;
 import com.campuswall.qa.application.pipeline.HybridRetrieverService;
@@ -21,9 +23,13 @@ import com.campuswall.qa.application.pipeline.ProblemPreprocessor;
 import com.campuswall.qa.application.pipeline.PromptAssembler;
 import com.campuswall.qa.application.pipeline.ResponseAssembler;
 import com.campuswall.qa.application.cache.SemanticCache;
-import com.campuswall.qa.domain.model.Chunk;
+import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.infrastructure.audit.AuditAdapter;
+import com.campuswall.qa.infrastructure.rules.QaRuleLibrary;
 import com.campuswall.qa.infrastructure.llm.ModelGateway;
+import com.campuswall.qa.infrastructure.persistence.FileKnowledgeRepository;
+import com.campuswall.qa.infrastructure.persistence.FileQaConfigRepository;
+import com.campuswall.qa.infrastructure.persistence.FileRuleRepository;
 import com.campuswall.qa.infrastructure.persistence.InMemoryRepositories;
 import com.campuswall.qa.infrastructure.persistence.KnowledgeBaseSeeder;
 import com.campuswall.qa.infrastructure.retrieval.RetrievalService;
@@ -48,7 +54,11 @@ public final class QaApplication {
         InMemoryRepositories.InMemoryMessageRepository messageRepo = new InMemoryRepositories.InMemoryMessageRepository();
         InMemoryRepositories.InMemoryChunkRepository chunkRepo = new InMemoryRepositories.InMemoryChunkRepository();
         InMemoryRepositories.InMemoryFeedbackRepository feedbackRepo = new InMemoryRepositories.InMemoryFeedbackRepository();
-        InMemoryRepositories.InMemoryRuleRepository ruleRepo = new InMemoryRepositories.InMemoryRuleRepository();
+        // 违禁词库落文件（config/banned-words.txt），管理端可视化维护后即时生效
+        FileRuleRepository ruleRepo = new FileRuleRepository();
+        // 知识库（FAQ / 文档）与问答配置同样落文件，管理端保存即生效
+        FileKnowledgeRepository knowledgeRepo = new FileKnowledgeRepository();
+        FileQaConfigRepository qaConfigRepo = new FileQaConfigRepository();
 
         // ---- 支撑服务层：检索 / 模型 / 审核 ----
         VectorIndex vectorIndex = new VectorIndex("campus_wall_chunks", 1);
@@ -56,10 +66,20 @@ public final class QaApplication {
         retrievalService.setVectorIndex(vectorIndex);
         retrievalService.setChunkRepository(chunkRepo);
 
-        // ---- 播种知识库：将校园常见问答写入仓储与向量索引 ----
-        List<Chunk> seedChunks = KnowledgeBaseSeeder.seed();
-        chunkRepo.saveAll(seedChunks);
-        vectorIndex.upsert(seedChunks);
+        // ---- 知识库：管理端文档优先，知识库为空时才用内置语料兜底 ----
+        // 管理端已维护知识文档时不再播种内置语料，避免同一条知识以两份切片重复入索引
+        boolean seedFallback = knowledgeRepo.listDocs().isEmpty();
+        if (seedFallback) {
+            chunkRepo.saveAll(KnowledgeBaseSeeder.seed());
+        }
+
+        // ---- 管理端维护的知识文档：切片后并入检索索引（重启时按文件恢复） ----
+        KnowledgeManageService knowledgeService = new KnowledgeManageService();
+        knowledgeService.setRepository(knowledgeRepo);
+        knowledgeService.setChunkRepository(chunkRepo);
+        knowledgeService.setChunkIndex(vectorIndex);
+        System.out.println("知识文档   : " + knowledgeService.rebuildIndex() + "，来源 " + knowledgeRepo.docSource());
+        System.out.println("内置语料   : " + (seedFallback ? "已播种（管理端知识库为空时的兜底）" : "已跳过（管理端知识库已生效）"));
 
         // ---- 应用层：问答编排 ----
         QaService qaService = new QaService();
@@ -72,7 +92,22 @@ public final class QaApplication {
         qaService.setPromptBuilder(new PromptAssembler("qa-citation-v1"));
         qaService.setLlmStream(new LlmStreamService(new ModelGateway()));
         qaService.setCitationService(new AuditCitationService());
-        qaService.setAuditClient(new AuditAdapter());
+        AuditAdapter auditAdapter = new AuditAdapter();
+        QaRuleLibrary strongRules = new QaRuleLibrary();
+        strongRules.setBannedWords(ruleRepo);
+        strongRules.setFaqLibrary(knowledgeRepo);
+        auditAdapter.setRuleLibrary(strongRules);
+        System.out.println("规则库来源 : " + auditAdapter.getRulesSource() + "（" + auditAdapter.getRuleCount() + " 条）");
+        System.out.println("强规则来源 : " + strongRules.source() + "（审核 " + strongRules.auditRuleCount()
+                + " 条 / FAQ " + strongRules.faqCount() + " 条）");
+        System.out.println("违禁词库   : " + ruleRepo.source() + "（" + ruleRepo.list().size() + " 条）");
+        System.out.println("FAQ 问答对 : " + knowledgeRepo.faqSource() + "（" + knowledgeRepo.listFaqs().size() + " 条）");
+        QaConfig qaConfig = qaConfigRepo.load();
+        System.out.println("问答配置   : " + qaConfigRepo.source() + "（模型 " + (qaConfig.modelEnabled() ? "开启" : "关闭")
+                + " / 上下文 " + qaConfig.maxContext() + " / 策略 " + qaConfig.retrievalStrategy() + "）");
+        qaService.setAuditClient(auditAdapter);
+        qaService.setRuleLibrary(strongRules);
+        qaService.setQaConfigRepository(qaConfigRepo);
         qaService.setResponseAssembler(new ResponseAssembler());
         qaService.setCache(new SemanticCache());
 
@@ -88,9 +123,14 @@ public final class QaApplication {
         opsManageService.setFeedbackRepository(feedbackRepo);
         opsManageService.setMessageRepository(messageRepo);
 
+        QaConfigService qaConfigService = new QaConfigService();
+        qaConfigService.setRepository(qaConfigRepo);
+
         OpsService opsService = new OpsService();
         opsService.setOpsManageService(opsManageService);
         opsService.setIndexService(indexService);
+        opsService.setKnowledgeManageService(knowledgeService);
+        opsService.setQaConfigService(qaConfigService);
 
         RequestDispatcher dispatcher = new RequestDispatcher();
         dispatcher.setQaService(qaService);

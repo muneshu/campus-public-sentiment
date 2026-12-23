@@ -2,12 +2,17 @@ package com.campuswall.qa.infrastructure.persistence;
 
 import com.campuswall.qa.domain.model.Answer;
 import com.campuswall.qa.domain.model.Chunk;
+import com.campuswall.qa.domain.model.FaqEntry;
 import com.campuswall.qa.domain.model.Feedback;
+import com.campuswall.qa.domain.model.KnowledgeEntry;
 import com.campuswall.qa.domain.model.Message;
+import com.campuswall.qa.domain.model.QaConfig;
 import com.campuswall.qa.domain.model.Session;
 import com.campuswall.qa.domain.repository.ChunkRepository;
 import com.campuswall.qa.domain.repository.FeedbackRepository;
+import com.campuswall.qa.domain.repository.KnowledgeRepository;
 import com.campuswall.qa.domain.repository.MessageRepository;
+import com.campuswall.qa.domain.repository.QaConfigRepository;
 import com.campuswall.qa.domain.repository.RuleRepository;
 import com.campuswall.qa.domain.repository.SessionRepository;
 
@@ -67,6 +72,9 @@ public final class InMemoryRepositories {
 
         private final Map<String, Message> messages = new ConcurrentHashMap<>();
         private final Map<String, Answer> answers = new ConcurrentHashMap<>();
+        /** 提问热度：归一化文本 → 出现次数 / 展示原文。 */
+        private final Map<String, Integer> questionCounts = new ConcurrentHashMap<>();
+        private final Map<String, String> questionTexts = new ConcurrentHashMap<>();
 
         @Override
         public Message save(Message message) {
@@ -89,12 +97,49 @@ public final class InMemoryRepositories {
         public List<Answer> listAnswers() {
             return new ArrayList<>(answers.values());
         }
+
+        @Override
+        public Message saveQuestion(Message question) {
+            messages.put(question.getMsgId(), question);
+            String key = normalizeQuestion(question.getContent());
+            if (!key.isEmpty()) {
+                questionCounts.merge(key, 1, Integer::sum);
+                String text = question.getContent() == null ? "" : question.getContent().trim();
+                questionTexts.putIfAbsent(key, text);
+            }
+            return question;
+        }
+
+        @Override
+        public List<String> listHotQuestions(int limit) {
+            List<Map.Entry<String, Integer>> entries = new ArrayList<>(questionCounts.entrySet());
+            entries.sort((a, b) -> b.getValue() - a.getValue());
+            List<String> hot = new ArrayList<>();
+            for (Map.Entry<String, Integer> entry : entries) {
+                if (hot.size() >= Math.max(1, limit)) {
+                    break;
+                }
+                hot.add(questionTexts.getOrDefault(entry.getKey(), entry.getKey()));
+            }
+            return hot;
+        }
+
+        /** 热度聚合键：去除空白与常见标点，避免同一问题因标点不同被拆分。 */
+        private static String normalizeQuestion(String text) {
+            if (text == null) {
+                return "";
+            }
+            return text.replaceAll("[\\s？?。！!，,、~]+", "");
+        }
     }
 
     /** D3 知识库与向量索引。 */
     public static class InMemoryChunkRepository implements ChunkRepository {
 
+        /** 启动时播种的基础语料（校园墙公开内容）。 */
         private final List<Chunk> chunks = new CopyOnWriteArrayList<>();
+        /** 管理端维护的文档切片（文档新增 / 编辑 / 下架时整体替换）。 */
+        private final List<Chunk> managed = new CopyOnWriteArrayList<>();
 
         @Override
         public List<Chunk> searchByVector(float[] queryVector, int topK) {
@@ -114,7 +159,7 @@ public final class InMemoryRepositories {
                     queryChars.add(c);
                 }
             }
-            for (Chunk chunk : chunks) {
+            for (Chunk chunk : findAll()) {
                 String text = chunk.getText();
                 if (text == null || text.isEmpty()) {
                     continue;
@@ -145,8 +190,23 @@ public final class InMemoryRepositories {
         }
 
         @Override
+        public void replaceManaged(List<Chunk> chunks) {
+            managed.clear();
+            if (chunks != null) {
+                managed.addAll(chunks);
+            }
+        }
+
+        @Override
+        public List<Chunk> findAll() {
+            List<Chunk> all = new ArrayList<>(chunks);
+            all.addAll(managed);
+            return all;
+        }
+
+        @Override
         public long countByIndexVersion(String indexVersion) {
-            return chunks.stream()
+            return findAll().stream()
                     .filter(chunk -> indexVersion != null && indexVersion.equals(chunk.getDocId()))
                     .count();
         }
@@ -198,6 +258,89 @@ public final class InMemoryRepositories {
             this.rules.clear();
             this.rules.addAll(rules);
             return rules.size();
+        }
+
+        @Override
+        public List<SensitiveRule> list() {
+            return List.copyOf(rules);
+        }
+
+        @Override
+        public SensitiveRule save(SensitiveRule rule) {
+            String key = rule.ruleId() == null || rule.ruleId().isBlank() ? rule.word() : rule.ruleId();
+            SensitiveRule saved = new SensitiveRule(key, rule.word(), rule.category(), rule.action(),
+                    rule.severity(), rule.enabled());
+            rules.removeIf(existing -> existing.ruleId().equals(key));
+            rules.add(saved);
+            return saved;
+        }
+
+        @Override
+        public boolean remove(String ruleId) {
+            return rules.removeIf(existing -> existing.ruleId().equals(ruleId));
+        }
+    }
+
+    /** D3 知识库管理视图（FAQ + 文档）的内存实现，供测试与联调使用。 */
+    public static class InMemoryKnowledgeRepository implements KnowledgeRepository {
+
+        private final Map<String, FaqEntry> faqs = new LinkedHashMap<>();
+        private final Map<String, KnowledgeEntry> docs = new LinkedHashMap<>();
+        private int seq = 0;
+
+        @Override
+        public List<FaqEntry> listFaqs() {
+            return new ArrayList<>(faqs.values());
+        }
+
+        @Override
+        public synchronized FaqEntry saveFaq(FaqEntry entry) {
+            String id = entry.faqId() == null || entry.faqId().isBlank() ? "faq-" + (++seq) : entry.faqId();
+            FaqEntry saved = new FaqEntry(id, entry.question(), entry.answer(), entry.category(),
+                    entry.effectiveAt(), entry.enabled());
+            faqs.put(id, saved);
+            return saved;
+        }
+
+        @Override
+        public boolean removeFaq(String faqId) {
+            return faqs.remove(faqId) != null;
+        }
+
+        @Override
+        public List<KnowledgeEntry> listDocs() {
+            return new ArrayList<>(docs.values());
+        }
+
+        @Override
+        public synchronized KnowledgeEntry saveDoc(KnowledgeEntry entry) {
+            String id = entry.docId() == null || entry.docId().isBlank() ? "doc-" + (++seq) : entry.docId();
+            KnowledgeEntry saved = new KnowledgeEntry(id, entry.title(), entry.category(), entry.sourceType(),
+                    entry.fileName(), entry.sourceUrl(), entry.content(), entry.effectiveAt(), entry.enabled());
+            docs.put(id, saved);
+            return saved;
+        }
+
+        @Override
+        public boolean removeDoc(String docId) {
+            return docs.remove(docId) != null;
+        }
+    }
+
+    /** 问答配置的内存实现（配置文件缺失或测试场景使用）。 */
+    public static class InMemoryQaConfigRepository implements QaConfigRepository {
+
+        private volatile QaConfig config = QaConfig.defaults();
+
+        @Override
+        public QaConfig load() {
+            return config;
+        }
+
+        @Override
+        public QaConfig save(QaConfig config) {
+            this.config = (config == null ? QaConfig.defaults() : config).normalized();
+            return this.config;
         }
     }
 }

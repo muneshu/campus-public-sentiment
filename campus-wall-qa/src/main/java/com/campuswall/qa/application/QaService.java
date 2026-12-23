@@ -2,6 +2,7 @@ package com.campuswall.qa.application;
 
 import com.campuswall.qa.api.contract.IAudit;
 import com.campuswall.qa.api.contract.IQAService;
+import com.campuswall.qa.api.contract.IStrongRules;
 import com.campuswall.qa.api.dto.AnswerResp;
 import com.campuswall.qa.api.dto.QuestionReq;
 import com.campuswall.qa.application.cache.SemanticCache;
@@ -15,6 +16,7 @@ import com.campuswall.qa.common.QaConstants;
 import com.campuswall.qa.domain.model.Session;
 import com.campuswall.qa.domain.repository.FeedbackRepository;
 import com.campuswall.qa.domain.repository.MessageRepository;
+import com.campuswall.qa.domain.repository.QaConfigRepository;
 import com.campuswall.qa.domain.repository.SessionRepository;
 
 import java.util.function.Consumer;
@@ -37,6 +39,10 @@ public class QaService implements IQAService, AnswerTaskFactory {
     private AuditCitationService citationService;
     private IAudit auditClient;
     private ResponseAssembler responseAssembler;
+    /** 问答强规则库（可选）。 */
+    private IStrongRules ruleLibrary;
+    /** 问答配置仓储（拒答话术 / 模型开关 / 最大上下文 / 检索策略，可选）。 */
+    private QaConfigRepository qaConfigRepository;
     private SemanticCache cache;
 
     @Override
@@ -68,6 +74,8 @@ public class QaService implements IQAService, AnswerTaskFactory {
         task.setMessageRepository(messageRepository);
         task.setFeedbackRepository(feedbackRepository);
         task.setResponseAssembler(responseAssembler);
+        task.setRuleLibrary(ruleLibrary);
+        task.setQaConfigRepository(qaConfigRepository);
         return task;
     }
 
@@ -132,5 +140,15 @@ public class QaService implements IQAService, AnswerTaskFactory {
 
     public void setCache(SemanticCache cache) {
         this.cache = cache;
+    }
+
+    /** 注入问答强规则库（FAQ 强命中直出 + 业务硬约束）。 */
+    public void setRuleLibrary(IStrongRules ruleLibrary) {
+        this.ruleLibrary = ruleLibrary;
+    }
+
+    /** 注入问答配置仓储（拒答话术 / 模型开关 / 最大上下文 / 检索策略）。 */
+    public void setQaConfigRepository(QaConfigRepository qaConfigRepository) {
+        this.qaConfigRepository = qaConfigRepository;
     }
 }

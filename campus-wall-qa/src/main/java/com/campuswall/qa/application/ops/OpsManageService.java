@@ -28,6 +28,29 @@ public class OpsManageService {
         return affected;
     }
 
+    /** UC-06：违禁词库全量列表（管理端可视化维护使用）。 */
+    public List<RuleRepository.SensitiveRule> listRules() {
+        return ruleRepository == null ? List.of() : ruleRepository.list();
+    }
+
+    /** UC-06：新增或更新词条（按旧词条定位，词条内容变更即重命名）。 */
+    public RuleRepository.SensitiveRule saveRule(RuleRepository.SensitiveRule rule) {
+        if (ruleRepository == null) {
+            throw new IllegalStateException("规则仓储未装配");
+        }
+        return ruleRepository.save(rule);
+    }
+
+    /** UC-06：删除词条。 */
+    public boolean removeRule(String ruleId) {
+        return ruleRepository != null && ruleRepository.remove(ruleId);
+    }
+
+    /** UC-06：待发布词条的命中预览，返回命中的词条内容。 */
+    public List<String> matchWords(String text) {
+        return ruleRepository == null ? List.of() : ruleRepository.matchSensitiveWords(text);
+    }
+
     /** UC-05：未解决问答分页查询。 */
     public List<Feedback> listUnsolved(int page, int size) {
         return feedbackRepository.listUnsolved(page, size);
@@ -36,6 +59,14 @@ public class OpsManageService {
     /** UC-05：补充知识或标记忽略后更新状态。 */
     public boolean handleUnsolved(String feedbackId, String status) {
         return feedbackRepository.updateUnsolvedStatus(feedbackId, status);
+    }
+
+    /** 热门问题：按 D2 提问原文的累计次数降序取 Top N。 */
+    public List<String> hotQuestions(int limit) {
+        if (messageRepository == null) {
+            return List.of();
+        }
+        return messageRepository.listHotQuestions(limit);
     }
 
     /**

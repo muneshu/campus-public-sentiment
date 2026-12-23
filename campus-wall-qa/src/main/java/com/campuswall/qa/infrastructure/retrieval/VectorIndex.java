@@ -1,6 +1,7 @@
 package com.campuswall.qa.infrastructure.retrieval;
 
 import com.campuswall.qa.domain.model.Chunk;
+import com.campuswall.qa.domain.repository.ChunkIndex;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -17,7 +18,7 @@ import java.util.Set;
  * <p>零第三方依赖实现：基于字符 n-gram 的 TF-IDF 向量 + 余弦相似度，
  * 并提供基于 n-gram 召回率的文本检索，在不接入 pgvector 的前提下提供可工作的语义检索能力。</p>
  */
-public class VectorIndex {
+public class VectorIndex implements ChunkIndex {
 
     /** 索引名（如 campus_wall_chunks）。 */
     private String name;
