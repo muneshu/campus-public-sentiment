@@ -16,6 +16,9 @@ import com.campuswall.qa.application.RequestValidator;
 import com.campuswall.qa.application.cache.SemanticCache;
 import com.campuswall.qa.application.feedback.FeedbackService;
 import com.campuswall.qa.application.index.KnowledgeIndexService;
+import com.campuswall.qa.application.knowledge.KnowledgeManageService;
+import com.campuswall.qa.application.knowledge.LlmConfigService;
+import com.campuswall.qa.application.knowledge.QaConfigService;
 import com.campuswall.qa.application.ops.OpsManageService;
 import com.campuswall.qa.application.pipeline.AuditCitationService;
 import com.campuswall.qa.application.pipeline.HybridRetrieverService;
@@ -27,19 +30,38 @@ import com.campuswall.qa.domain.model.Answer;
 import com.campuswall.qa.domain.model.AuditResult;
 import com.campuswall.qa.domain.model.AuditStatus;
 import com.campuswall.qa.domain.model.Chunk;
+import com.campuswall.qa.domain.model.FaqEntry;
 import com.campuswall.qa.domain.model.IntentType;
+import com.campuswall.qa.domain.model.KnowledgeEntry;
+import com.campuswall.qa.domain.model.LlmSettings;
+import com.campuswall.qa.domain.model.QaConfig;
+import com.campuswall.qa.domain.model.Question;
+import com.campuswall.qa.domain.repository.RuleRepository;
 import com.campuswall.qa.infrastructure.audit.AuditAdapter;
+import com.campuswall.qa.infrastructure.llm.DeepSeekLlmClient;
 import com.campuswall.qa.infrastructure.llm.ModelGateway;
+import com.campuswall.qa.infrastructure.persistence.FileKnowledgeRepository;
+import com.campuswall.qa.infrastructure.persistence.FileLlmSettingsRepository;
+import com.campuswall.qa.infrastructure.persistence.FileQaConfigRepository;
+import com.campuswall.qa.infrastructure.persistence.FileRuleRepository;
 import com.campuswall.qa.infrastructure.persistence.InMemoryRepositories;
 import com.campuswall.qa.infrastructure.persistence.KnowledgeBaseSeeder;
+import com.campuswall.qa.infrastructure.rules.QaRuleLibrary;
 import com.campuswall.qa.infrastructure.retrieval.RetrievalService;
 import com.campuswall.qa.infrastructure.retrieval.VectorIndex;
 import com.campuswall.qa.support.TestKit;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -55,7 +77,17 @@ public final class IntegrationTest {
         kit.add("TC-SEED", "INFRA", this::knowledgeSeed);
         kit.add("TC-VECTOR", "INFRA", this::vectorIndexSearch);
         kit.add("TC-LLM", "INFRA", this::modelGatewayStream);
+        kit.add("TC-LLM-DEEPSEEK", "INFRA", this::deepSeekSseClient);
+        kit.add("TC-LLM-CONFIG", "OPS", this::llmSettingsRoundTrip);
         kit.add("TC-AUDIT", "INFRA", this::auditAdapter);
+        kit.add("TC-RULES", "INFRA", this::rulesLibrary);
+        kit.add("TC-RULES-HOT", "INFRA", this::rulesReload);
+        kit.add("TC-QARULES", "INFRA", this::qaRuleLibrary);
+        kit.add("TC-BANWORDS", "OPS", this::bannedWordLibrary);
+        kit.add("TC-FAQ", "OPS", this::faqLibrary);
+        kit.add("TC-DOC-INDEX", "OPS", this::knowledgeDocIndex);
+        kit.add("TC-QACONFIG", "OPS", this::qaConfigAndStrategy);
+        kit.add("TC-HOT", "OPS", this::hotQuestions);
         kit.add("TC-JSON", "HTTP", this::jsonWriter);
         kit.add("TC-E2E", "E2E", this::endToEndPipeline);
         kit.add("TC-HTTP", "HTTP", this::httpServer);
@@ -101,22 +133,26 @@ public final class IntegrationTest {
 
     private void knowledgeSeed() {
         List<Chunk> chunks = KnowledgeBaseSeeder.seed();
-        TestKit.assertEquals(10, chunks.size(), "种子数据应为 10 条校园问答");
+        TestKit.assertTrue(chunks.size() >= 20, "种子数据应覆盖 20 条以上高频校园问答");
         Chunk first = chunks.get(0);
         TestKit.assertEquals("1001", first.getDocId(), "第一条 docId 应为 1001");
         TestKit.assertNotNull(first.getTitle(), "种子切片应携带标题");
         TestKit.assertNotNull(first.getSourceUrl(), "种子切片应携带来源链接");
+        for (Chunk chunk : chunks) {
+            TestKit.assertTrue(chunk.getSourceUrl().startsWith("http"), "来源链接应为可访问地址");
+            TestKit.assertTrue(chunk.getText() != null && chunk.getText().length() > 20, "切片正文不应为空且具备描述信息");
+        }
     }
 
     private void vectorIndexSearch() {
         VectorIndex index = new VectorIndex("test", 1);
         List<Chunk> chunks = KnowledgeBaseSeeder.seed();
         index.upsert(chunks);
-        TestKit.assertEquals(10, index.size(), "索引应包含全部种子切片");
+        TestKit.assertEquals(chunks.size(), index.size(), "索引应包含全部种子切片");
 
         List<Chunk> hits = index.searchByText("图书馆开放时间", 3);
         TestKit.assertFalse(hits.isEmpty(), "图书馆问题应命中切片");
-        TestKit.assertEquals("1001", hits.get(0).getDocId(), "最相关切片应为图书馆开放时间");
+        TestKit.assertEquals("图书馆开放时间", hits.get(0).getTitle(), "最相关切片应为图书馆开放时间");
         TestKit.assertTrue(hits.get(0).getScore() > 0.5f, "高相关问题得分应 > 0.5");
 
         // 空查询应安全返回空
@@ -148,6 +184,96 @@ public final class IntegrationTest {
         TestKit.assertEquals("test-model", gateway.getModel(), "model getter 应一致");
     }
 
+    /**
+     * 真实模型客户端：用本地模拟 SSE 服务验证 DeepSeek 协议解析、鉴权头与密钥缺失时的降级信号。
+     */
+    private void deepSeekSseClient() {
+        com.sun.net.httpserver.HttpServer mock = null;
+        try {
+            mock = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            java.util.concurrent.atomic.AtomicReference<String> authorization = new java.util.concurrent.atomic.AtomicReference<>("");
+            mock.createContext("/chat/completions", exchange -> {
+                authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                String sse = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"图书馆\"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"8:00 开门\"}}]}\n\n"
+                        + "data: [DONE]\n\n";
+                byte[] bytes = sse.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (java.io.OutputStream os = exchange.getResponseBody()) {
+                    os.write(bytes);
+                }
+            });
+            mock.start();
+            int port = mock.getAddress().getPort();
+            LlmSettings settings = new LlmSettings("http://127.0.0.1:" + port, "deepseek-chat", "sk-test", 20, 0.2);
+            DeepSeekLlmClient client = new DeepSeekLlmClient(settings);
+            StringBuilder answer = new StringBuilder();
+            client.generateStream("[知识片段]\n<c1> 图书馆 8:00-22:00 开放\n[问题] 几点开门？", answer::append);
+            TestKit.assertEquals("图书馆8:00 开门", answer.toString(), "SSE 增量 token 应拼接为完整答案");
+            TestKit.assertEquals("Bearer sk-test", authorization.get(), "请求应携带 Bearer 鉴权头");
+
+            TestKit.assertThrows(IllegalStateException.class,
+                    () -> new DeepSeekLlmClient(LlmSettings.defaults()).generateStream("测试", token -> {
+                    }),
+                    "未配置 API Key 时应抛错，由编排层降级为原文摘要");
+        } catch (Exception ex) {
+            throw new RuntimeException(ex);
+        } finally {
+            if (mock != null) {
+                mock.stop(0);
+            }
+        }
+    }
+
+    /**
+     * 模型配置：字段兜底裁剪、密钥掩码、文件持久化，以及后台二次保存不清空密钥。
+     */
+    private void llmSettingsRoundTrip() {
+        LlmSettings defaults = LlmSettings.defaults();
+        TestKit.assertFalse(defaults.enabled(), "出厂默认未接入模型");
+        TestKit.assertEquals("****", new LlmSettings("", "", "sk-1234", 0, 9).normalized().maskedApiKey(),
+                "短密钥应整体掩码");
+        LlmSettings normalized = new LlmSettings("https://api.deepseek.com/", "", "sk-abcdefgh1234", 999, 5).normalized();
+        TestKit.assertEquals("https://api.deepseek.com", normalized.baseUrl(), "服务地址末尾斜杠应去掉");
+        TestKit.assertEquals("deepseek-chat", normalized.model(), "空模型名回退默认");
+        TestKit.assertEquals(60, normalized.timeoutSeconds(), "超时越界回退默认 60 秒");
+        TestKit.assertEquals(0.3, normalized.temperature(), "温度越界回退默认 0.3");
+        TestKit.assertEquals("sk-a****1234", normalized.maskedApiKey(), "长密钥应保留首尾各 4 位");
+
+        java.nio.file.Path file = null;
+        try {
+            file = java.nio.file.Files.createTempFile("llm-settings", ".properties");
+            java.nio.file.Files.deleteIfExists(file);
+            FileLlmSettingsRepository repository = new FileLlmSettingsRepository(file);
+            LlmSettings saved = repository.save(
+                    new LlmSettings("https://api.deepseek.com", "deepseek-chat", "sk-abcdefgh1234", 45, 0.2));
+            TestKit.assertTrue(saved.enabled(), "保存后应视为已接入");
+            TestKit.assertEquals("sk-abcdefgh1234", repository.load().apiKey(), "密钥应落文件并可读回");
+            TestKit.assertEquals(45, repository.load().timeoutSeconds(), "超时应落文件");
+
+            LlmConfigService service = new LlmConfigService();
+            service.setRepository(repository);
+            LlmSettings kept = service.save(
+                    new LlmSettings("https://api.deepseek.com", "deepseek-chat", "", 45, 0.2));
+            TestKit.assertEquals("sk-abcdefgh1234", kept.apiKey(), "密钥留空应沿用原值");
+            LlmSettings masked = service.save(
+                    new LlmSettings("https://api.deepseek.com", "deepseek-chat", "sk-a****1234", 45, 0.2));
+            TestKit.assertEquals("sk-abcdefgh1234", masked.apiKey(), "回传掩码不应覆盖真实密钥");
+        } catch (java.io.IOException ex) {
+            throw new RuntimeException(ex);
+        } finally {
+            if (file != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(file);
+                } catch (java.io.IOException ignored) {
+                    // 临时文件清理失败不影响用例结论
+                }
+            }
+        }
+    }
+
     private void auditAdapter() {
         AuditAdapter audit = new AuditAdapter();
         audit.setProvider("LOCAL");
@@ -163,8 +289,350 @@ public final class IntegrationTest {
         TestKit.assertEquals(AuditStatus.PASS, nullText.getStatus(), "空文本应通过");
     }
 
-    private void jsonWriter() {
-        AnswerResp resp = new AnswerResp(
+    private void rulesLibrary() {
+        try {
+            Path file = Files.createTempFile("qa-rules-", ".txt");
+            try {
+                String content = "# 测试规则库\n"
+                        + "\n"
+                        + "代考|违法违规|high|block\n"
+                        + "办证|违法违规|medium|review\n"
+                        + "免费领取|广告营销|low|flag\n"
+                        + "\n"
+                        + "格式不合法的行\n";
+                Files.write(file, content.getBytes(StandardCharsets.UTF_8));
+
+                AuditAdapter audit = new AuditAdapter(file);
+                TestKit.assertEquals(3, audit.getRuleCount(), "应跳过注释、空行与非法行");
+
+                AuditResult block = audit.audit("求代考服务");
+                TestKit.assertEquals(AuditStatus.REJECT, block.getStatus(), "block 词条应拦截");
+                TestKit.assertEquals("违法违规", block.getRiskLabel(), "风险标签应为命中分类");
+                TestKit.assertTrue(block.getRiskScore() >= 55, "high 级命中风险分应不小于 55");
+
+                AuditResult review = audit.audit("办证小广告");
+                TestKit.assertEquals(AuditStatus.REVIEW, review.getStatus(), "review 词条应转人工复核");
+
+                AuditResult flag = audit.audit("免费领取资料");
+                TestKit.assertEquals(AuditStatus.PASS, flag.getStatus(), "flag 词条应放行");
+                TestKit.assertEquals(1, flag.getHitWords().size(), "flag 命中词应被记录");
+
+                AuditResult clean = audit.audit("图书馆几点开门");
+                TestKit.assertEquals(AuditStatus.PASS, clean.getStatus(), "未命中应放行");
+                TestKit.assertEquals("NONE", clean.getRiskLabel(), "未命中风险标签应为 NONE");
+            } finally {
+                Files.deleteIfExists(file);
+            }
+
+            AuditAdapter fallback = new AuditAdapter(Paths.get("不存在的规则文件.txt"));
+            TestKit.assertEquals("BUILTIN", fallback.getRulesSource(), "规则文件缺失应回退内置词表");
+            TestKit.assertEquals(AuditStatus.REJECT, fallback.audit("网络赌博").getStatus(), "内置词表应拦截赌博");
+        } catch (IOException ex) {
+            throw new IllegalStateException("规则库用例执行失败", ex);
+        }
+    }
+
+    private void rulesReload() {
+        try {
+            Path file = Files.createTempFile("qa-rules-hot-", ".txt");
+            try {
+                Files.write(file, "代考|违法违规|high|block\n".getBytes(StandardCharsets.UTF_8));
+                AuditAdapter audit = new AuditAdapter(file);
+                TestKit.assertEquals(AuditStatus.REJECT, audit.audit("求代考").getStatus(), "初始规则应拦截代考");
+                TestKit.assertEquals(AuditStatus.PASS, audit.audit("刷单").getStatus(), "初始规则未收录刷单");
+
+                Files.write(file, "刷单|违法违规|high|block\n".getBytes(StandardCharsets.UTF_8));
+                Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000));
+
+                TestKit.assertEquals(AuditStatus.REJECT, audit.audit("刷单").getStatus(), "规则文件变更后应自动热更新");
+                TestKit.assertEquals(AuditStatus.PASS, audit.audit("求代考").getStatus(), "旧规则应被新文件内容替换");
+            } finally {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException ex) {
+            throw new IllegalStateException("规则热更新用例执行失败", ex);
+        }
+    }
+
+    private void hotQuestions() {
+        InMemoryRepositories.InMemoryMessageRepository messages = new InMemoryRepositories.InMemoryMessageRepository();
+        TestKit.assertEquals(0, messages.listHotQuestions(5).size(), "无提问时热门列表应为空");
+
+        messages.saveQuestion(new Question("q1", "s1", "图书馆几点关门？"));
+        messages.saveQuestion(new Question("q2", "s2", "图书馆几点关门"));
+        messages.saveQuestion(new Question("q3", "s3", "食堂几点开门？"));
+
+        List<String> hot = messages.listHotQuestions(5);
+        TestKit.assertEquals(2, hot.size(), "仅标点不同的提问应归一为同一问题");
+        TestKit.assertEquals("图书馆几点关门？", hot.get(0), "次数最多的提问应排第一");
+
+        OpsManageService noRepo = new OpsManageService();
+        TestKit.assertEquals(0, noRepo.hotQuestions(5).size(), "未装配仓储时应返回空列表");
+    }
+
+    private void qaRuleLibrary() {
+        try {
+            Path file = Files.createTempFile("qa-strong-", ".txt");
+            try {
+                String content = String.join("\n",
+                        "[audit]",
+                        "exact|block|high|违法违规|代考",
+                        "regex|block|high|违法违规|(网络|在线).{0,3}(赌博|博彩)",
+                        "synonym|review|medium|广告营销|加微信,私聊我",
+                        "[audit-allow]",
+                        "exact|校园贷政策咨询",
+                        "[faq]",
+                        "图书馆几点开门？;图书馆开放时间|周一至周五 8:00-22:00|https://lib.cumt.edu.cn",
+                        "[business]",
+                        "require-citation=true",
+                        "no-citation-fallback=false");
+                Files.write(file, content.getBytes(StandardCharsets.UTF_8));
+
+                QaRuleLibrary lib = new QaRuleLibrary(file);
+                TestKit.assertEquals(3, lib.auditRuleCount(), "审核强规则应为 3 条");
+                TestKit.assertEquals(1, lib.faqCount(), "FAQ 强规则应为 1 条");
+
+                var faq = lib.matchFaq("图书馆几点开门");
+                TestKit.assertTrue(faq.isPresent(), "去标点后应命中 FAQ 强规则");
+                TestKit.assertTrue(faq.get().answer().contains("8:00-22:00"), "应返回标准答案");
+                TestKit.assertFalse(lib.matchFaq("食堂几点开门").isPresent(), "未收录问法不应误命中");
+
+                TestKit.assertEquals(AuditStatus.REJECT, lib.audit("求代考").orElseThrow().status(), "exact 规则应拦截");
+                TestKit.assertEquals(AuditStatus.REJECT, lib.audit("网络博彩").orElseThrow().status(), "regex 规则应拦截");
+                TestKit.assertEquals(AuditStatus.REVIEW, lib.audit("加微信领取资料").orElseThrow().status(),
+                        "synonym 规则应转人工");
+                TestKit.assertTrue(lib.audit("校园贷政策咨询").isEmpty(), "白名单应压制强规则");
+                TestKit.assertTrue(lib.whitelisted("校园贷政策咨询"), "白名单应可整体放行");
+                TestKit.assertFalse(lib.whitelisted("代考"), "普通文本不应命中白名单");
+                TestKit.assertTrue(lib.requireCitation(), "业务规则应读到 require-citation=true");
+                TestKit.assertFalse(lib.noCitationFallback(), "业务规则应读到 no-citation-fallback=false");
+
+                AuditAdapter composed = new AuditAdapter(Paths.get("不存在的规则文件.txt"));
+                composed.setRuleLibrary(lib);
+                TestKit.assertEquals(AuditStatus.REJECT, composed.audit("网络博彩").getStatus(),
+                        "强规则应优先于关键词规则");
+
+                QaRuleLibrary missing = new QaRuleLibrary(Paths.get("不存在的强规则.txt"));
+                TestKit.assertEquals("EMPTY", missing.source(), "缺失规则文件应回退为空规则");
+                TestKit.assertTrue(missing.audit("求代考").isEmpty(), "空规则不应命中任何文本");
+            } finally {
+                Files.deleteIfExists(file);
+            }
+
+            QaRuleLibrary real = new QaRuleLibrary(Paths.get("config/qa-rules.txt"));
+            TestKit.assertTrue(real.faqCount() >= 4, "仓库规则文件应解析出 FAQ 强命中条目");
+            TestKit.assertTrue(real.auditRuleCount() >= 4, "仓库规则文件应解析出审核强规则条目");
+        } catch (IOException ex) {
+            throw new IllegalStateException("强规则库用例执行失败", ex);
+        }
+    }
+
+    /** TC-BANWORDS：违禁词库文件持久化、增删改，以及与强规则库合并生效。 */
+    private void bannedWordLibrary() {
+        try {
+            Path file = Files.createTempFile("banned-words", ".txt");
+            Files.writeString(file, "代刷课|学术诚信|block|high|true\n"
+                    + "黄牛票|广告营销|review|medium|true\n"
+                    + "旧词条|其他|block|low|false\n", StandardCharsets.UTF_8);
+            FileRuleRepository repo = new FileRuleRepository(file);
+            TestKit.assertEquals(3, repo.list().size(), "词条文件应全部加载");
+            TestKit.assertEquals(List.of("代刷课"), repo.matchSensitiveWords("有人能代刷课吗"), "启用词条应命中");
+            TestKit.assertTrue(repo.matchSensitiveWords("旧词条有人要吗").isEmpty(), "停用词条不应命中");
+
+            // 新增：缺省 ruleId 以词条内容为准
+            RuleRepository.SensitiveRule added = repo.save(
+                    new RuleRepository.SensitiveRule("", "卖答案", "学术诚信", "block", "high", true));
+            TestKit.assertEquals("卖答案", added.ruleId(), "新增词条的主键应回填为词条内容");
+            TestKit.assertEquals(4, repo.list().size(), "新增后词条数应为 4");
+            TestKit.assertThrows(IllegalArgumentException.class,
+                    () -> repo.save(new RuleRepository.SensitiveRule("", "卖答案", "学术诚信", "block", "high", true)),
+                    "同名词条应被拒绝");
+
+            // 编辑处置动作 + 重命名（旧词条 → 过期词条）
+            repo.save(new RuleRepository.SensitiveRule("黄牛票", "黄牛票", "广告营销", "block", "high", true));
+            repo.save(new RuleRepository.SensitiveRule("旧词条", "过期词条", "其他", "review", "low", true));
+            boolean renamed = repo.list().stream()
+                    .anyMatch(r -> "过期词条".equals(r.word()) && "review".equals(r.action()));
+            TestKit.assertTrue(renamed, "重命名与处置动作变更应生效");
+
+            // 删除
+            TestKit.assertTrue(repo.remove("卖答案"), "删除应命中");
+            TestKit.assertFalse(repo.remove("卖答案"), "重复删除应返回 false");
+
+            // 持久化：重新加载应得到同样的词条
+            FileRuleRepository reloaded = new FileRuleRepository(file);
+            TestKit.assertEquals(repo.list().size(), reloaded.list().size(), "词条应落盘并可重新加载");
+            TestKit.assertTrue(Files.readString(file, StandardCharsets.UTF_8).contains("过期词条"),
+                    "词条文件应写入新词条");
+
+            // 与强规则库合并：block / review / 白名单优先
+            repo.save(new RuleRepository.SensitiveRule("", "校园贷", "金融风险", "block", "high", true));
+            QaRuleLibrary library = new QaRuleLibrary(Paths.get("config/qa-rules.txt"));
+            library.setBannedWords(repo);
+            TestKit.assertEquals(4, library.bannedWordCount(), "强规则库应接入违禁词库");
+            TestKit.assertEquals(AuditStatus.REJECT, library.audit("谁能代刷课").orElseThrow().status(),
+                    "违禁词 block 应拦截");
+            TestKit.assertEquals(AuditStatus.REVIEW, library.audit("有人倒卖过期词条").orElseThrow().status(),
+                    "违禁词 review 应转人工");
+            TestKit.assertTrue(library.audit("校园贷政策咨询").isEmpty(), "白名单应优先于违禁词");
+
+            // 运营管理服务读写同一条链路
+            OpsManageService manage = new OpsManageService();
+            manage.setRuleRepository(repo);
+            TestKit.assertEquals(4, manage.listRules().size(), "运营管理应能读取词条列表");
+            TestKit.assertEquals(List.of("校园贷"), manage.matchWords("校园贷政策咨询"), "命中预览应返回命中词条");
+            Files.deleteIfExists(file);
+        } catch (IOException ex) {
+            throw new IllegalStateException("违禁词库用例执行失败", ex);
+        }
+    }
+
+    /** TC-FAQ：FAQ 问答对的落盘、增删改、生效时间、停用下架与强规则命中合并。 */
+    private void faqLibrary() {
+        try {
+            Path faqFile = Files.createTempFile("faq-library", ".txt");
+            Path docFile = Files.createTempFile("knowledge-docs", ".txt");
+            Files.deleteIfExists(faqFile);
+            Files.deleteIfExists(docFile);
+            FileKnowledgeRepository repo = new FileKnowledgeRepository(faqFile, docFile);
+            TestKit.assertEquals(0, repo.listFaqs().size(), "文件缺失时应返回空 FAQ 列表");
+
+            FaqEntry saved = repo.saveFaq(new FaqEntry("", "校园网账号怎么重置;网费怎么交",
+                    "登录自助服务大厅重置密码，网费在「校园卡」→「网费充值」缴纳。", "后勤", "", true));
+            TestKit.assertTrue(saved.faqId().startsWith("faq-"), "新增应回填问答对主键");
+            TestKit.assertEquals(1, repo.listFaqs().size(), "新增后 FAQ 应为 1 条");
+            TestKit.assertThrows(IllegalArgumentException.class,
+                    () -> repo.saveFaq(new FaqEntry("", "网费怎么交", "重复答案", "后勤", "", true)),
+                    "重复问法应被拒绝");
+            TestKit.assertThrows(IllegalArgumentException.class,
+                    () -> repo.saveFaq(new FaqEntry("", "  ", "答案", "教务", "", true)),
+                    "空问法应被拒绝");
+
+            // 多行答案与竖线：转义后应原样读回
+            FaqEntry multi = repo.saveFaq(new FaqEntry("", "南湖校区快递点在哪",
+                    "第一条：桃苑快递点\n第二条 | 梅苑快递点", "后勤", "", true));
+            FileKnowledgeRepository reloaded = new FileKnowledgeRepository(faqFile, docFile);
+            TestKit.assertTrue(reloaded.listFaqs().stream()
+                            .anyMatch(e -> e.answer().contains("第一条：桃苑快递点\n第二条 | 梅苑快递点")),
+                    "多行答案与竖线应原样落盘");
+
+            // 生效时间：未来生效的条目不参与命中
+            repo.saveFaq(new FaqEntry("", "下学期开学时间", "9 月 1 日", "教务",
+                    LocalDate.now().plusDays(3).toString(), true));
+            QaRuleLibrary library = new QaRuleLibrary(Paths.get("config/qa-rules.txt"));
+            library.setFaqLibrary(repo);
+            TestKit.assertTrue(library.matchFaq("网费怎么交").isPresent(), "管理端 FAQ 应参与强命中");
+            TestKit.assertEquals("登录自助服务大厅重置密码，网费在「校园卡」→「网费充值」缴纳。",
+                    library.matchFaq("校园网账号怎么重置？").orElseThrow().answer(), "别名问法应命中同一条 FAQ");
+            TestKit.assertEquals(3, library.managedFaqCount(), "强规则库应接入全部管理端 FAQ");
+            TestKit.assertTrue(library.matchFaq("下学期开学时间").isEmpty(), "未到生效时间不应命中");
+
+            // 停用即下架
+            repo.saveFaq(new FaqEntry(multi.faqId(), multi.question(), multi.answer(), "后勤", "", false));
+            TestKit.assertTrue(library.matchFaq("南湖校区快递点在哪").isEmpty(), "停用后不应命中");
+
+            // 删除
+            TestKit.assertTrue(repo.removeFaq(saved.faqId()), "删除 FAQ 应命中");
+            TestKit.assertFalse(repo.removeFaq(saved.faqId()), "重复删除应返回 false");
+            TestKit.assertTrue(library.matchFaq("网费怎么交").isEmpty(), "删除后不应命中");
+            Files.deleteIfExists(faqFile);
+            Files.deleteIfExists(docFile);
+        } catch (IOException ex) {
+            throw new IllegalStateException("FAQ 库用例执行失败", ex);
+        }
+    }
+
+    /** TC-DOC-INDEX：文档登记 → 切片入库 → 停用 / 下架后不再命中。 */
+    private void knowledgeDocIndex() {
+        var chunks = new InMemoryRepositories.InMemoryChunkRepository();
+        var vectorIndex = new VectorIndex("campus_wall_chunks", 1);
+        var repo = new InMemoryRepositories.InMemoryKnowledgeRepository();
+        KnowledgeManageService service = new KnowledgeManageService();
+        service.setRepository(repo);
+        service.setChunkRepository(chunks);
+        service.setChunkIndex(vectorIndex);
+
+        KnowledgeEntry saved = service.saveDoc(new KnowledgeEntry("", "2026 春季校历", "教务", "file",
+                "校历.pdf", "https://www.cumt.edu.cn/xxgk/xxjj.htm",
+                "春季学期开学时间 2 月 24 日，期末考试周 6 月 22 日至 7 月 3 日。", "", true));
+        TestKit.assertFalse(chunks.findAll().isEmpty(), "保存文档后应生成检索切片");
+        TestKit.assertFalse(vectorIndex.searchByText("期末考试周", 3).isEmpty(), "文档正文应可被检索命中");
+        TestKit.assertEquals("https://www.cumt.edu.cn/xxgk/xxjj.htm", chunks.findAll().get(0).getSourceUrl(),
+                "文档来源链接应带入切片用于出处标注");
+
+        // 停用（下架）：切片清空，检索不再命中
+        service.saveDoc(new KnowledgeEntry(saved.docId(), saved.title(), saved.category(), saved.sourceType(),
+                saved.fileName(), saved.sourceUrl(), saved.content(), "", false));
+        TestKit.assertEquals(0, chunks.findAll().size(), "停用后管理端切片应清空");
+        TestKit.assertTrue(vectorIndex.searchByText("期末考试周", 3).isEmpty(), "停用后不应再命中");
+
+        // 删除
+        TestKit.assertTrue(service.removeDoc(saved.docId()), "删除文档应命中");
+        TestKit.assertFalse(service.removeDoc(saved.docId()), "重复删除应返回 false");
+        TestKit.assertTrue(service.listDocs().isEmpty(), "删除后文档列表应为空");
+    }
+
+    /** TC-QACONFIG：问答配置落盘 + 拒答话术 / 模型开关 / 检索策略在问答链路生效。 */
+    private void qaConfigAndStrategy() {
+        try {
+            Path file = Files.createTempFile("qa-config", ".txt");
+            FileQaConfigRepository repo = new FileQaConfigRepository(file);
+            QaConfig defaults = repo.load();
+            TestKit.assertTrue(defaults.modelEnabled(), "默认应开启模型");
+            TestKit.assertEquals(QaConfig.STRATEGY_FAQ_FIRST, defaults.retrievalStrategy(),
+                    "默认检索策略应为 faq-first");
+
+            QaConfig saved = repo.save(new QaConfig("暂未收录，请联系学生事务大厅。", "", "", false, 3, "faq-only", false));
+            TestKit.assertEquals("暂未收录，请联系学生事务大厅。", saved.refusalText(), "自定义拒答话术应保存");
+            TestKit.assertTrue(saved.rejectText().contains("违规"), "空拦截话术应回退默认值");
+            TestKit.assertEquals(3, saved.maxContext(), "最大上下文应落盘");
+            TestKit.assertEquals("faq-only", saved.retrievalStrategy(), "检索策略应落盘");
+            TestKit.assertEquals(saved, new FileQaConfigRepository(file).load(), "配置应可重新加载一致");
+
+            // 问答链路：faq-only 未命中 → 自定义拒答话术；命中 → 直出标准答案
+            var sessions = new InMemoryRepositories.InMemorySessionRepository();
+            var messages = new InMemoryRepositories.InMemoryMessageRepository();
+            var feedbacks = new InMemoryRepositories.InMemoryFeedbackRepository();
+            var chunks = new InMemoryRepositories.InMemoryChunkRepository();
+            var vectorIndex = new VectorIndex("campus_wall_chunks", 1);
+            QaService qaService = buildQaService(sessions, messages, feedbacks, chunks, vectorIndex);
+            List<Chunk> seed = KnowledgeBaseSeeder.seed();
+            chunks.saveAll(seed);
+            vectorIndex.upsert(seed);
+
+            var configRepo = new InMemoryRepositories.InMemoryQaConfigRepository();
+            configRepo.save(new QaConfig("暂未收录，请联系学生事务大厅。", "", "", true, 10, "faq-only", false));
+            qaService.setQaConfigRepository(configRepo);
+
+            var knowledgeRepo = new InMemoryRepositories.InMemoryKnowledgeRepository();
+            knowledgeRepo.saveFaq(new FaqEntry("", "校车几点发车", "每天早上 7:30 从南湖校区北门发车。",
+                    "后勤", "", true));
+            QaRuleLibrary rules = new QaRuleLibrary(Paths.get("不存在的强规则.txt"));
+            rules.setFaqLibrary(knowledgeRepo);
+            qaService.setRuleLibrary(rules);
+
+            AnswerResp miss = qaService.ask(new QuestionReq("s-cfg", "u-cfg", "火星有没有外星人", null, null, Map.of()));
+            TestKit.assertEquals("暂未收录，请联系学生事务大厅。", miss.answerText(),
+                    "faq-only 未命中应返回自定义拒答话术");
+            TestKit.assertTrue(Boolean.TRUE.equals(miss.isFallback()), "拒答应标记为兜底");
+
+            AnswerResp hit = qaService.ask(new QuestionReq("s-cfg-2", "u-cfg", "校车几点发车", null, null, Map.of()));
+            TestKit.assertEquals("每天早上 7:30 从南湖校区北门发车。", hit.answerText(),
+                    "faq-only 命中 FAQ 应直出标准答案");
+            TestKit.assertFalse(Boolean.TRUE.equals(hit.isFallback()), "FAQ 直出不应为兜底");
+
+            // 关闭模型：命中知识库时直接返回原文摘要，仍带出处
+            configRepo.save(new QaConfig("", "", "", false, 5, "faq-first", false));
+            AnswerResp summary = qaService.ask(new QuestionReq("s-cfg-3", "u-cfg", "图书馆开放时间", null, null, Map.of()));
+            TestKit.assertTrue(summary.answerText().contains("模型生成已关闭"), "关闭模型后应返回知识库原文摘要");
+            TestKit.assertFalse(summary.citationList().isEmpty(), "摘要回答仍应带知识出处");
+            Files.deleteIfExists(file);
+        } catch (IOException ex) {
+            throw new IllegalStateException("问答配置用例执行失败", ex);
+        }
+    }
+
+    private void jsonWriter() {        AnswerResp resp = new AnswerResp(
                 "msg-1", IntentType.FACT, "回答内容",
                 List.of(new CitationDto("d1", "p1", "url", "title", "snippet", 0.8f)),
                 AuditStatus.PASS, 100, false
@@ -247,15 +715,32 @@ public final class IntegrationTest {
         OpsService opsService = new OpsService();
         OpsManageService manage = new OpsManageService();
         manage.setFeedbackRepository(feedbacks);
+        manage.setMessageRepository(messages);
         manage.setRuleRepository(new InMemoryRepositories.InMemoryRuleRepository());
         opsService.setOpsManageService(manage);
         opsService.setIndexService(new KnowledgeIndexService());
+
+        // 知识库管理 + 问答配置（内存实现，便于接口级验证）
+        var knowledgeRepo = new InMemoryRepositories.InMemoryKnowledgeRepository();
+        knowledgeRepo.saveDoc(new KnowledgeEntry("doc-seed", "浴室热水供应通知", "后勤", "manual", null, null,
+                "南湖校区浴室热水供应时间 6:00-23:00。", "", true));
+        KnowledgeManageService knowledgeService = new KnowledgeManageService();
+        knowledgeService.setRepository(knowledgeRepo);
+        knowledgeService.setChunkRepository(chunks);
+        knowledgeService.setChunkIndex(vectorIndex);
+        knowledgeService.rebuildIndex();
+        var configRepo = new InMemoryRepositories.InMemoryQaConfigRepository();
+        QaConfigService qaConfigService = new QaConfigService();
+        qaConfigService.setRepository(configRepo);
+        opsService.setKnowledgeManageService(knowledgeService);
+        opsService.setQaConfigService(qaConfigService);
+        qaService.setQaConfigRepository(configRepo);
 
         QaController qaController = new QaController(qaService);
         FeedbackController fbController = new FeedbackController(feedbackService);
         OpsController opsController = new OpsController(opsService);
 
-        QaHttpServer server = new QaHttpServer(qaController, fbController, opsController, 18080);
+        QaHttpServer server = new QaHttpServer(qaController, fbController, opsController, 18080, "test-admin");
         server.start();
         try {
             // POST /api/qa/ask
@@ -278,11 +763,52 @@ public final class IntegrationTest {
             TestKit.assertEquals(200, health.getResponseCode(), "健康检查应返回 200");
             health.disconnect();
 
-            // GET /api/qa/hot
+            // GET /api/qa/hot：应来自真实提问聚合
             HttpURLConnection hot = (HttpURLConnection) new URI("http://localhost:18080/api/qa/hot").toURL().openConnection();
             hot.setRequestMethod("GET");
             TestKit.assertEquals(200, hot.getResponseCode(), "热门问题应返回 200");
+            String hotJson = new String(hot.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(hotJson.contains("图书馆开放时间"), "热门问题应聚合刚才的真实提问");
             hot.disconnect();
+
+            // 管理端缺少密钥 → 401
+            HttpURLConnection unauthorized = (HttpURLConnection) new URI("http://localhost:18080/api/admin/statistics").toURL().openConnection();
+            unauthorized.setRequestMethod("GET");
+            TestKit.assertEquals(401, unauthorized.getResponseCode(), "管理端缺少密钥应返回 401");
+            unauthorized.disconnect();
+
+            // 管理端带正确密钥 → 200
+            HttpURLConnection statistics = (HttpURLConnection) new URI("http://localhost:18080/api/admin/statistics").toURL().openConnection();
+            statistics.setRequestMethod("GET");
+            statistics.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(200, statistics.getResponseCode(), "管理端带正确密钥应返回 200");
+            statistics.disconnect();
+
+            // 未解决问答缺少 feedbackId → 400
+            HttpURLConnection missingId = (HttpURLConnection) new URI("http://localhost:18080/api/admin/unsolved").toURL().openConnection();
+            missingId.setRequestMethod("POST");
+            missingId.setRequestProperty("X-Admin-Key", "test-admin");
+            missingId.setDoOutput(true);
+            missingId.getOutputStream().close();
+            TestKit.assertEquals(400, missingId.getResponseCode(), "缺少 feedbackId 应返回 400");
+            missingId.disconnect();
+
+            // 分页参数越界 → 400
+            HttpURLConnection badPage = (HttpURLConnection) new URI("http://localhost:18080/api/admin/unsolved?page=0&size=20").toURL().openConnection();
+            badPage.setRequestMethod("GET");
+            badPage.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(400, badPage.getResponseCode(), "page < 1 应返回 400");
+            badPage.disconnect();
+
+            // 不存在的记录 → 404
+            HttpURLConnection absent = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/unsolved?feedbackId=none&status=RESOLVED").toURL().openConnection();
+            absent.setRequestMethod("POST");
+            absent.setRequestProperty("X-Admin-Key", "test-admin");
+            absent.setDoOutput(true);
+            absent.getOutputStream().close();
+            TestKit.assertEquals(404, absent.getResponseCode(), "不存在的记录应返回 404");
+            absent.disconnect();
 
             // GET / 根路径应返回内置控制台 HTML
             HttpURLConnection root = (HttpURLConnection) new URI("http://localhost:18080/").toURL().openConnection();
@@ -293,6 +819,199 @@ public final class IntegrationTest {
             TestKit.assertTrue((root.getContentType() == null ? "" : root.getContentType()).contains("text/html"),
                     "根路径 Content-Type 应为 text/html");
             root.disconnect();
+
+            // ---- 违禁词管理：可视化维护链路 ----
+            Path ruleFile = Files.createTempFile("banned-http", ".txt");
+            ruleFile.toFile().deleteOnExit();
+            Files.writeString(ruleFile, "刷单返利|广告营销|block|high|true\n", StandardCharsets.UTF_8);
+            FileRuleRepository ruleRepo = new FileRuleRepository(ruleFile);
+            QaRuleLibrary httpRules = new QaRuleLibrary(Paths.get("config/qa-rules.txt"));
+            httpRules.setBannedWords(ruleRepo);
+            AuditAdapter httpAudit = new AuditAdapter();
+            httpAudit.setRuleLibrary(httpRules);
+            qaService.setAuditClient(httpAudit);
+            qaService.setRuleLibrary(httpRules);
+            manage.setRuleRepository(ruleRepo);
+
+            // 缺少密钥 → 401
+            HttpURLConnection rulesDenied = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/rules").toURL().openConnection();
+            rulesDenied.setRequestMethod("GET");
+            TestKit.assertEquals(401, rulesDenied.getResponseCode(), "违禁词接口缺少密钥应返回 401");
+            rulesDenied.disconnect();
+
+            // 列表：应包含文件中的词条
+            HttpURLConnection rulesList = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/rules").toURL().openConnection();
+            rulesList.setRequestMethod("GET");
+            rulesList.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(200, rulesList.getResponseCode(), "违禁词列表应返回 200");
+            String rulesJson = new String(rulesList.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(rulesJson.contains("刷单返利"), "词条列表应包含文件中的词条");
+            rulesList.disconnect();
+
+            // 词条内容为空 → 400
+            HttpURLConnection rulesBad = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/rules").toURL().openConnection();
+            rulesBad.setRequestMethod("POST");
+            rulesBad.setRequestProperty("X-Admin-Key", "test-admin");
+            rulesBad.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            rulesBad.setDoOutput(true);
+            try (OutputStream os = rulesBad.getOutputStream()) {
+                os.write("{\"word\":\"  \"}".getBytes(StandardCharsets.UTF_8));
+            }
+            TestKit.assertEquals(400, rulesBad.getResponseCode(), "空词条应返回 400");
+            rulesBad.disconnect();
+
+            // 新增词条 → 200
+            HttpURLConnection rulesAdd = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/rules").toURL().openConnection();
+            rulesAdd.setRequestMethod("POST");
+            rulesAdd.setRequestProperty("X-Admin-Key", "test-admin");
+            rulesAdd.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            rulesAdd.setDoOutput(true);
+            String addBody = "{\"word\":\"代抢课\",\"category\":\"学术诚信\",\"action\":\"block\","
+                    + "\"severity\":\"high\",\"enabled\":true}";
+            try (OutputStream os = rulesAdd.getOutputStream()) {
+                os.write(addBody.getBytes(StandardCharsets.UTF_8));
+            }
+            TestKit.assertEquals(200, rulesAdd.getResponseCode(), "新增词条应返回 200");
+            rulesAdd.disconnect();
+
+            // 即时生效：新增词条后提问应被拦截
+            AnswerResp banned = qaService.ask(new QuestionReq("s-rule", "u-rule", "谁能代抢课", null, null, Map.of()));
+            TestKit.assertEquals(AuditStatus.REJECT, banned.auditStatus(), "新增词条应即时生效于问答链路");
+
+            // 命中测试：应返回命中词与最高处置动作
+            HttpURLConnection rulesProbe = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/rules/test").toURL().openConnection();
+            rulesProbe.setRequestMethod("POST");
+            rulesProbe.setRequestProperty("X-Admin-Key", "test-admin");
+            rulesProbe.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            rulesProbe.setDoOutput(true);
+            try (OutputStream os = rulesProbe.getOutputStream()) {
+                os.write("{\"text\":\"有人代抢课\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            TestKit.assertEquals(200, rulesProbe.getResponseCode(), "命中测试应返回 200");
+            String probeJson = new String(rulesProbe.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(probeJson.contains("\"hit\":true"), "命中测试应返回命中结果");
+            rulesProbe.disconnect();
+
+            // 删除词条：首次 200，再次 404
+            String encoded = URLEncoder.encode("代抢课", StandardCharsets.UTF_8);
+            HttpURLConnection rulesDelete = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/rules?ruleId=" + encoded).toURL().openConnection();
+            rulesDelete.setRequestMethod("DELETE");
+            rulesDelete.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(200, rulesDelete.getResponseCode(), "删除词条应返回 200");
+            rulesDelete.disconnect();
+
+            HttpURLConnection rulesDeleteAgain = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/rules?ruleId=" + encoded).toURL().openConnection();
+            rulesDeleteAgain.setRequestMethod("DELETE");
+            rulesDeleteAgain.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(404, rulesDeleteAgain.getResponseCode(), "删除不存在的词条应返回 404");
+            rulesDeleteAgain.disconnect();
+
+            // 违禁词管理页面
+            HttpURLConnection adminPage = (HttpURLConnection) new URI("http://localhost:18080/admin").toURL().openConnection();
+            adminPage.setRequestMethod("GET");
+            TestKit.assertEquals(200, adminPage.getResponseCode(), "管理页应返回 200");
+            String adminHtml = new String(adminPage.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(adminHtml.contains("知识库管理"), "管理页应包含知识库管理菜单");
+            TestKit.assertTrue(adminHtml.contains("问答配置"), "管理页应包含问答配置菜单");
+            TestKit.assertTrue(adminHtml.contains("敏感词库"), "问答配置应内嵌敏感词库维护");
+            adminPage.disconnect();
+
+            // ---- 知识库管理 / 问答配置：可视化维护链路 ----
+            httpRules.setFaqLibrary(knowledgeRepo);
+
+            HttpURLConnection faqDenied = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/faq").toURL().openConnection();
+            faqDenied.setRequestMethod("GET");
+            TestKit.assertEquals(401, faqDenied.getResponseCode(), "FAQ 接口缺少密钥应返回 401");
+            faqDenied.disconnect();
+
+            HttpURLConnection faqAdd = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/faq").toURL().openConnection();
+            faqAdd.setRequestMethod("POST");
+            faqAdd.setRequestProperty("X-Admin-Key", "test-admin");
+            faqAdd.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            faqAdd.setDoOutput(true);
+            String faqBody = "{\"question\":\"校园网怎么重置密码\",\"answer\":\"在自助服务大厅重置密码。\","
+                    + "\"category\":\"后勤\",\"effectiveAt\":\"\",\"enabled\":true}";
+            try (OutputStream os = faqAdd.getOutputStream()) {
+                os.write(faqBody.getBytes(StandardCharsets.UTF_8));
+            }
+            TestKit.assertEquals(200, faqAdd.getResponseCode(), "新增 FAQ 应返回 200");
+            faqAdd.disconnect();
+
+            // 即时生效：新增 FAQ 后提问直接命中标准答案
+            AnswerResp faqAnswer = qaService.ask(new QuestionReq("s-faq", "u-faq", "校园网怎么重置密码",
+                    null, null, Map.of()));
+            TestKit.assertEquals("在自助服务大厅重置密码。", faqAnswer.answerText(), "新增 FAQ 应即时命中");
+
+            HttpURLConnection faqList = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/faq").toURL().openConnection();
+            faqList.setRequestMethod("GET");
+            faqList.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(200, faqList.getResponseCode(), "FAQ 列表应返回 200");
+            String faqListJson = new String(faqList.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(faqListJson.contains("校园网怎么重置密码"), "FAQ 列表应包含新增条目");
+            TestKit.assertTrue(faqListJson.contains("\"status\":\"active\""), "FAQ 列表应返回生效状态");
+            faqList.disconnect();
+
+            HttpURLConnection docAdd = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/docs").toURL().openConnection();
+            docAdd.setRequestMethod("POST");
+            docAdd.setRequestProperty("X-Admin-Key", "test-admin");
+            docAdd.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            docAdd.setDoOutput(true);
+            String docBody = "{\"title\":\"临时停电通知\",\"category\":\"后勤\",\"sourceType\":\"manual\","
+                    + "\"fileName\":\"停电.pdf\",\"content\":\"南湖校区 3 号楼 6 月 1 日停电检修。\","
+                    + "\"effectiveAt\":\"\",\"enabled\":true}";
+            try (OutputStream os = docAdd.getOutputStream()) {
+                os.write(docBody.getBytes(StandardCharsets.UTF_8));
+            }
+            TestKit.assertEquals(200, docAdd.getResponseCode(), "新增文档应返回 200");
+            String docAddJson = new String(docAdd.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(docAddJson.contains("索引重建完成"), "保存文档应返回索引重建结果");
+            docAdd.disconnect();
+
+            HttpURLConnection docList = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/docs").toURL().openConnection();
+            docList.setRequestMethod("GET");
+            docList.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(200, docList.getResponseCode(), "文档列表应返回 200");
+            String docListJson = new String(docList.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(docListJson.contains("临时停电通知"), "文档列表应包含新增文档");
+            docList.disconnect();
+
+            HttpURLConnection configGet = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/config").toURL().openConnection();
+            configGet.setRequestMethod("GET");
+            configGet.setRequestProperty("X-Admin-Key", "test-admin");
+            TestKit.assertEquals(200, configGet.getResponseCode(), "问答配置读取应返回 200");
+            String configJson = new String(configGet.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(configJson.contains("faq-first"), "配置应返回默认检索策略");
+            configGet.disconnect();
+
+            HttpURLConnection configPost = (HttpURLConnection) new URI(
+                    "http://localhost:18080/api/admin/config").toURL().openConnection();
+            configPost.setRequestMethod("POST");
+            configPost.setRequestProperty("X-Admin-Key", "test-admin");
+            configPost.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            configPost.setDoOutput(true);
+            String configBody = "{\"refusalText\":\"系统维护中，请稍后再试。\",\"rejectText\":\"\",\"reviewText\":\"\","
+                    + "\"modelEnabled\":false,\"maxContext\":8,\"retrievalStrategy\":\"faq-first\"}";
+            try (OutputStream os = configPost.getOutputStream()) {
+                os.write(configBody.getBytes(StandardCharsets.UTF_8));
+            }
+            TestKit.assertEquals(200, configPost.getResponseCode(), "保存配置应返回 200");
+            String configPostJson = new String(configPost.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            TestKit.assertTrue(configPostJson.contains("系统维护中，请稍后再试。"), "配置应回显自定义拒答话术");
+            TestKit.assertTrue(configPostJson.contains("\"modelEnabled\":false"), "配置应保存模型开关");
+            configPost.disconnect();
 
             // GET 未注册路径应返回 404 JSON
             HttpURLConnection miss = (HttpURLConnection) new URI("http://localhost:18080/no-such-path").toURL().openConnection();

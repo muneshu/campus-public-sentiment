@@ -45,13 +45,18 @@ public class ResponseAssembler {
 
     private CitationDto toDto(Citation citation) {
         String postId = citation.getPostId();
-        String title = postId == null ? "校园墙公开内容" : "知识条目 #" + postId;
+        String title = citation.getTitle() != null && !citation.getTitle().isEmpty()
+                ? citation.getTitle()
+                : (postId == null ? "校园墙公开内容" : "知识条目 #" + postId);
+        String snippet = citation.getSnippet() != null && !citation.getSnippet().isEmpty()
+                ? citation.getSnippet()
+                : "引用自校园墙公开内容";
         return new CitationDto(
                 postId,
                 postId,
                 citation.getPostUrl(),
                 title,
-                "引用自校园墙公开内容",
+                snippet,
                 citation.getScore()
         );
     }

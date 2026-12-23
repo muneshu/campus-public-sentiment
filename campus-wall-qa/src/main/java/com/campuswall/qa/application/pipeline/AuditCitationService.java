@@ -44,6 +44,8 @@ public class AuditCitationService {
                         postUrl,
                         chunk.getScore()
                 );
+                cite.setTitle(chunk.getTitle());
+                cite.setSnippet(chunk.getText());
                 answer.addCitation(cite);
             }
         }
