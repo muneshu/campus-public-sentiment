@@ -25,6 +25,14 @@ function check(name, condition) {
 const health = await call('/api/opinion/health');
 check('health: windows 为 30m/24h/7d', health.windows.join(',') === '30m,24h,7d');
 check('health: 区块 ID 符合定稿', health.zones.join(',') === 'dorm,teach,library,canteen,field');
+check(
+  'health: 五区块已映射到孪生楼栋',
+  health.twinZones?.dorm?.id === 'dorm-songyuan' &&
+    health.twinZones?.teach?.id === 'boxue-1' &&
+    health.twinZones?.library?.id === 'library' &&
+    health.twinZones?.canteen?.id === 'canteen-3' &&
+    health.twinZones?.field?.id === 'sports-field'
+);
 check('health: 模块版本与引擎状态', health.module === 'opinion-analysis' && health.engine.ready === true);
 
 const overview = await call('/api/opinion/overview?window=24h');
@@ -80,9 +88,22 @@ check(
   )
 );
 check('hotspots: 按排名与热度降序', hotspots.items.every((item, index) => item.rank === index + 1 && (index === 0 || hotspots.items[index - 1].heat >= item.heat)));
+check(
+  'hotspots: 条目携带孪生楼栋与热点定位深链',
+  hotspots.items.every(
+    (item) =>
+      Boolean(item.twinZoneId && item.twinZoneName && item.twinHref) &&
+      item.twinHref.startsWith('#twin?') &&
+      item.twinHref.includes(`zone=${encodeURIComponent(item.twinZoneId)}`) &&
+      item.twinHref.includes(`topic=${encodeURIComponent(item.word)}`)
+  )
+);
 
 const zoneDetail = await call('/api/opinion/zone/dorm?window=24h');
 check('zone: 区块切片含热度与趋势', zoneDetail.zone.id === 'dorm' && zoneDetail.trend.length === 24 && typeof zoneDetail.zone.heat === 'number');
+check('zone: 切片携带孪生代表楼栋', zoneDetail.zone.twinZoneId === 'dorm-songyuan' && zoneDetail.zone.twinZoneName === '松苑宿舍楼');
+const twinZone = await call('/api/twin/zones/dorm-songyuan?window=24h');
+check('zone: 孪生楼栋详情接口可联动定位', twinZone.zone?.id === 'dorm-songyuan' && Array.isArray(twinZone.posts));
 check('zone: 切片包含高互动动态与热点', Array.isArray(zoneDetail.posts) && Array.isArray(zoneDetail.hotspots) && Array.isArray(zoneDetail.attentionList));
 const zoneMissing = await fetch(`${BASE}/api/opinion/zone/unknown?window=24h`);
 check('zone: 未知区块返回 404', zoneMissing.status === 404);
@@ -90,6 +111,7 @@ check('zone: 未知区块返回 404', zoneMissing.status === 404);
 const twin = await call('/api/opinion/twin?window=30m');
 check('twin: 与现有孪生模块同源', twin.overview && Array.isArray(twin.overview.zones));
 check('twin: 同步状态标识', twin.syncNote === '实时同步');
+check('twin: 返回五区块到楼栋的桥接映射', twin.zoneBridge?.canteen?.twinZoneId === 'canteen-3');
 
 const trend = await call('/api/opinion/trend?zone=dorm&window=30m');
 check('trend: 推算结果标注估算', trend.estimated === true && trend.note === '估算');
@@ -138,6 +160,16 @@ const js = await (await fetch(`${BASE}/analytics.js`)).text();
 check('frontend: 舆情分析视图已挂载', html.includes('data-view="analytics"') && html.includes('op-kpis') && html.includes('舆情分析'));
 check('frontend: 前端调用舆情分析接口', js.includes('/api/opinion/overview') && js.includes('/api/opinion/emotion') && js.includes('/api/opinion/hotspots'));
 check('frontend: 含区块下钻与导出交互', js.includes('/api/opinion/zone/') && js.includes('/api/opinion/export'));
+const twinJs = await (await fetch(`${BASE}/twin.js`)).text();
+const routerJs = await (await fetch(`${BASE}/router.js`)).text();
+check(
+  'frontend: 热点榜单深链携带楼栋与热点参数',
+  js.includes('twinHref') && js.includes("params.set('zone'") && js.includes("params.set('topic'")
+);
+check(
+  'frontend: 路由把参数交给孪生视图并定位楼栋',
+  routerJs.includes('applyQuery') && twinJs.includes('twFocusBar') && twinJs.includes('applyPendingFocus') && twinJs.includes('LEGACY_ZONE_IDS')
+);
 const redirect = await (await fetch(`${BASE}/analytics.html`)).text();
 check('frontend: analytics.html 兼容跳转保留', redirect.includes('/#analytics'));
 

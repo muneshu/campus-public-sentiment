@@ -1,7 +1,8 @@
 import { db } from './db.js';
 import { engineStatus, extractKeywords } from './engine.js';
 import { getRankings } from './rankings.js';
-import { buildTwinOverview, getTwinZone, TWIN_ZONES, normalizeTwinWindow } from './twin.js';
+import { buildTwinOverview, getTwinZone, normalizeTwinWindow } from './twin.js';
+import { findTwinZone } from './twin-zones.js';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,8 +53,38 @@ const WINDOWS = {
 export const OPINION_WINDOWS = Object.keys(WINDOWS);
 export const normalizeOpinionWindow = (value) => (value in WINDOWS ? value : '24h');
 
-const ZONE_BY_NAME = new Map(TWIN_ZONES.map((zone) => [zone.name, zone]));
-const ZONE_BY_ID = new Map(TWIN_ZONES.map((zone) => [zone.id, zone]));
+// 舆情分析沿用全局五区块；数字孪生 v2 使用 51 个楼栋级区块，
+// 通过代表楼栋映射（宿舍区→松苑宿舍楼、教学楼 A→博学楼1号楼、第三食堂→第三食堂（梅苑餐厅）等）联动定位。
+const BASE_ZONES = [
+  { id: 'dorm', name: '宿舍区', short: '宿舍' },
+  { id: 'teach', name: '教学楼 A', short: '教学' },
+  { id: 'library', name: '图书馆', short: '图书馆' },
+  { id: 'canteen', name: '第三食堂', short: '食堂' },
+  { id: 'field', name: '操场', short: '操场' }
+];
+
+export const OPINION_ZONES = BASE_ZONES.map((zone) => {
+  const target = findTwinZone(zone.id);
+  return {
+    ...zone,
+    twinZoneId: target?.id || zone.id,
+    twinZoneName: target?.name || zone.name
+  };
+});
+
+const ZONE_BY_NAME = new Map(OPINION_ZONES.map((zone) => [zone.name, zone]));
+const ZONE_BY_ID = new Map(OPINION_ZONES.map((zone) => [zone.id, zone]));
+const twinZoneOf = (zoneId) => ZONE_BY_ID.get(zoneId) || OPINION_ZONES[0];
+
+/** 生成从舆情分析板块跳转到孪生沙盘并定位到对应楼栋/事件的深链 */
+export function buildTwinHref(zoneId, topic = '', windowKey = '24h') {
+  const zone = twinZoneOf(zoneId);
+  const params = new URLSearchParams();
+  params.set('zone', zone.twinZoneId);
+  if (topic) params.set('topic', String(topic));
+  params.set('window', normalizeOpinionWindow(windowKey));
+  return `#twin?${params.toString()}`;
+}
 const zoneIdOf = (value) => {
   const text = String(value || '');
   return ZONE_BY_ID.get(text)?.id || ZONE_BY_NAME.get(text)?.id || 'dorm';
@@ -367,7 +398,7 @@ export async function getOverview(windowKey, zoneValue) {
   );
 
   const aggregates = new Map(
-    TWIN_ZONES.map((zone) => [
+    OPINION_ZONES.map((zone) => [
       zone.id,
       { posts: 0, likes: 0, comments: 0, shares: 0, negative: 0, positive: 0, neutral: 0, heatSum: 0, baseSum: 0 }
     ])
@@ -384,20 +415,22 @@ export async function getOverview(windowKey, zoneValue) {
     const emotion = row.emotion === 'positive' || row.emotion === 'negative' ? row.emotion : 'neutral';
     item[emotion] += 1;
   });
-  const previousBase = new Map(TWIN_ZONES.map((zone) => [zone.id, 0]));
+  const previousBase = new Map(OPINION_ZONES.map((zone) => [zone.id, 0]));
   previousRows.forEach((row) => {
     const zoneId = zoneIdOf(row.zone);
     previousBase.set(zoneId, (previousBase.get(zoneId) || 0) + baseWeight(row));
   });
 
   const maxHeat = Math.max(0, ...[...aggregates.values()].map((item) => item.heatSum));
-  const zones = TWIN_ZONES.map((zone) => {
+  const zones = OPINION_ZONES.map((zone) => {
     const item = aggregates.get(zone.id);
     const previous = previousBase.get(zone.id) || 0;
     return {
       id: zone.id,
       name: zone.name,
       short: zone.short,
+      twinZoneId: zone.twinZoneId,
+      twinZoneName: zone.twinZoneName,
       posts: item.posts,
       likes: item.likes,
       comments: item.comments,
@@ -466,7 +499,7 @@ export function getEmotionAnalysis(windowKey) {
 
   const distributionCounts = { positive: 0, neutral: 0, negative: 0 };
   const zoneCounts = new Map(
-    TWIN_ZONES.map((zone) => [zone.id, { positive: 0, neutral: 0, negative: 0, total: 0 }])
+    OPINION_ZONES.map((zone) => [zone.id, { positive: 0, neutral: 0, negative: 0, total: 0 }])
   );
 
   rows.forEach((row) => {
@@ -562,13 +595,15 @@ export function getEmotionAnalysis(windowKey) {
       b.likeCount - a.likeCount
   );
 
-  const regionCompare = TWIN_ZONES.map((zone) => {
+  const regionCompare = OPINION_ZONES.map((zone) => {
     const counter = zoneCounts.get(zone.id);
     const size = Math.max(1, counter.total);
     return {
       id: zone.id,
       name: zone.name,
       short: zone.short,
+      twinZoneId: zone.twinZoneId,
+      twinZoneName: zone.twinZoneName,
       positive: counter.total ? round(counter.positive / size, 3) : 0,
       neutral: counter.total ? round(counter.neutral / size, 3) : 0,
       negative: counter.total ? round(counter.negative / size, 3) : 0,
@@ -858,12 +893,16 @@ export async function getHotspots(windowKey) {
     if (item.ruleRisk === 'high') riskLevel = 'L4';
     else if (item.ruleRisk === 'medium') riskLevel = 'L3';
     else if (item.negativeRatio > 0.2) riskLevel = rank <= 2 ? 'L3' : 'L2';
+    const twinTarget = twinZoneOf(item.zone);
     return {
       ...item,
       rank,
       riskLevel,
       suggestedAction: RISK_ACTION[riskLevel],
-      growthLabel: item.isNew ? '新上榜' : `+${item.growthPct}%`
+      growthLabel: item.isNew ? '新上榜' : `+${item.growthPct}%`,
+      twinZoneId: twinTarget.twinZoneId,
+      twinZoneName: twinTarget.twinZoneName,
+      twinHref: buildTwinHref(item.zone, item.word, window)
     };
   });
 
@@ -946,6 +985,12 @@ export function getTwinSnapshot(windowKey) {
     window,
     syncNote: '实时同步',
     pollFallbackMs: 10000,
+    zoneBridge: Object.fromEntries(
+      OPINION_ZONES.map((zone) => [
+        zone.id,
+        { zone: zone.id, zoneName: zone.name, twinZoneId: zone.twinZoneId, twinZoneName: zone.twinZoneName }
+      ])
+    ),
     overview: buildTwinOverview(window)
   };
 }
@@ -958,14 +1003,19 @@ export function predictTrend(zoneId, windowKey, horizonMinutes = 30) {
   return {
     zone: zone.zone.id,
     zoneName: zone.zone.name,
+    twinZoneId: twinZoneOf(zoneId).twinZoneId,
+    twinZoneName: zone.zone.name,
     current: projection.current ?? 0,
+    expected: projection.expected ?? projection.current ?? 0,
     low: projection.low ?? 0,
     high: projection.high ?? 0,
     level: projection.level || 'stable',
     title: projection.title || '热度趋于平稳',
     advice: projection.advice || '按常规节奏处理',
+    confidence: projection.confidence,
+    confidenceLabel: projection.confidenceLabel,
     horizonMinutes,
-    horizon: projection.horizon || '',
+    horizon: projection.horizonLabel || projection.horizon || '',
     estimated: true,
     note: '估算',
     generatedAt: new Date().toISOString()
@@ -1116,8 +1166,11 @@ export async function handleOpinionApi(req, res, url, method, path) {
         module: 'opinion-analysis',
         version: '2.0',
         windows: OPINION_WINDOWS,
-        zones: TWIN_ZONES.map((zone) => zone.id),
-        zoneNames: Object.fromEntries(TWIN_ZONES.map((zone) => [zone.id, zone.name])),
+        zones: OPINION_ZONES.map((zone) => zone.id),
+        zoneNames: Object.fromEntries(OPINION_ZONES.map((zone) => [zone.id, zone.name])),
+        twinZones: Object.fromEntries(
+          OPINION_ZONES.map((zone) => [zone.id, { id: zone.twinZoneId, name: zone.twinZoneName }])
+        ),
         engine: engineStatus(),
         events: count('SELECT COUNT(*) AS n FROM opinion_events'),
         exports: count('SELECT COUNT(*) AS n FROM opinion_exports'),

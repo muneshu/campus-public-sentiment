@@ -71,6 +71,10 @@ async function activate(key, query) {
     else view?.closeTopic?.();
   }
 
+  if (key === 'twin') {
+    view?.applyQuery?.(query);
+  }
+
   if (key === 'feed') {
     const post = query.get('post');
     if (post) view?.focusPost?.(Number(post));

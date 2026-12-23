@@ -67,6 +67,22 @@ const state = {
   data: { overview: null, emotion: null, hotspots: null }
 };
 
+const TWIN_ZONE = {
+  dorm: { id: 'dorm-songyuan', name: '松苑宿舍楼' },
+  teach: { id: 'boxue-1', name: '博学楼1号楼' },
+  library: { id: 'library', name: '图书馆' },
+  canteen: { id: 'canteen-3', name: '第三食堂（梅苑餐厅）' },
+  field: { id: 'sports-field', name: '南湖运动场' }
+};
+
+function twinHref({ zone = '', topic = '', window: windowKey = state.window } = {}) {
+  const params = new URLSearchParams();
+  if (zone) params.set('zone', zone);
+  if (topic) params.set('topic', topic);
+  if (windowKey) params.set('window', windowKey);
+  return `#twin?${params.toString()}`;
+}
+
 let toastTimer;
 function toast(message) {
   if (!els.toast) return;
@@ -779,8 +795,10 @@ function renderHotspots(hotspots) {
         line.appendChild(el('span', 'op-hotdetail__value', value));
         detail.appendChild(line);
       });
-      const link = el('a', 'op-linkbtn', `在孪生沙盘中查看 ${item.zoneName} →`);
-      link.href = '#twin';
+      const target = TWIN_ZONE[item.zone] || { id: item.twinZoneId || item.zone, name: item.twinZoneName || item.zoneName };
+      const link = el('a', 'op-linkbtn', `在孪生沙盘中查看 ${item.zoneName}（${item.twinZoneName || target.name}）→`);
+      link.href = item.twinHref || twinHref({ zone: item.twinZoneId || target.id, topic: item.word, window: state.window });
+      link.title = `打开数字孪生沙盘，定位到「${item.twinZoneName || target.name}」并聚焦热点「${item.word}」`;
       detail.appendChild(link);
       li.appendChild(detail);
     }
@@ -795,8 +813,10 @@ function renderHotTwin(overview) {
   els.hotTwin.appendChild(intro);
   const list = el('div', 'op-hottwin__zones');
   zones.forEach((zone) => {
+    const target = TWIN_ZONE[zone.id] || { id: zone.twinZoneId || zone.id, name: zone.twinZoneName || zone.name };
     const link = el('a', 'op-hottwin__zone');
-    link.href = '#twin';
+    link.href = twinHref({ zone: zone.twinZoneId || target.id, window: state.window });
+    link.title = `在孪生沙盘中定位到「${zone.twinZoneName || target.name}」`;
     link.appendChild(el('span', 'op-hottwin__name', zone.name));
     const track = el('i', 'op-hottwin__track');
     const fill = el('b');
@@ -809,7 +829,8 @@ function renderHotTwin(overview) {
   els.hotTwin.appendChild(list);
   const actions = el('div', 'op-hottwin__actions');
   const go = el('a', 'btn btn--primary btn--sm', '进入数字孪生沙盘 →');
-  go.href = '#twin';
+  go.href = twinHref({ window: state.window });
+  go.title = '打开数字孪生沙盘并沿用当前统计窗口';
   actions.appendChild(go);
   actions.appendChild(el('span', 'op-hottwin__hint', `同源校验：共 ${hotspotsCount()} 条热点事件，覆盖 ${new Set((state.data.hotspots.items || []).map((item) => item.zone)).size} 个区块`));
   els.hotTwin.appendChild(actions);
