@@ -8,6 +8,7 @@ import { engineStatus, moderateText, hotnessBatch, reloadEngine, analyzeEmotion 
 import { analyzeSemantics, aiStatus, kbHealth, searchKnowledge, askKnowledge } from './ai.js';
 import { getRankings, topicPosts, normalizeWindow } from './rankings.js';
 import { buildTwinOverview, getTwinZone, normalizeTwinWindow } from './twin.js';
+import { handleOpinionApi } from './opinion.js';
 import {
   readRules,
   writeRules,
@@ -406,6 +407,10 @@ async function handleAdmin(req, res, url, method, path) {
 export async function handleApi(req, res, url) {
   const path = url.pathname;
   const method = req.method;
+
+  if (path.startsWith('/api/opinion/')) {
+    return handleOpinionApi(req, res, url, method, path);
+  }
 
   if (path.startsWith('/api/admin/')) {
     return handleAdmin(req, res, url, method, path);
