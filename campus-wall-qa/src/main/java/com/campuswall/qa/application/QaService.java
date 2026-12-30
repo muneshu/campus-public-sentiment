@@ -2,6 +2,8 @@ package com.campuswall.qa.application;
 
 import com.campuswall.qa.api.contract.IAudit;
 import com.campuswall.qa.api.contract.IQAService;
+import com.campuswall.qa.api.contract.IStrongRules;
+import com.campuswall.qa.api.contract.IWebKnowledge;
 import com.campuswall.qa.api.dto.AnswerResp;
 import com.campuswall.qa.api.dto.QuestionReq;
 import com.campuswall.qa.application.cache.SemanticCache;
@@ -11,10 +13,17 @@ import com.campuswall.qa.application.pipeline.LlmStreamService;
 import com.campuswall.qa.application.pipeline.ProblemPreprocessor;
 import com.campuswall.qa.application.pipeline.PromptAssembler;
 import com.campuswall.qa.application.pipeline.ResponseAssembler;
+import com.campuswall.qa.application.qa.ClarifyService;
+import com.campuswall.qa.application.qa.ConversationService;
+import com.campuswall.qa.application.qa.FollowUpService;
 import com.campuswall.qa.common.QaConstants;
+import com.campuswall.qa.domain.model.AuditStatus;
 import com.campuswall.qa.domain.model.Session;
 import com.campuswall.qa.domain.repository.FeedbackRepository;
 import com.campuswall.qa.domain.repository.MessageRepository;
+import com.campuswall.qa.domain.repository.OperationLogRepository;
+import com.campuswall.qa.domain.repository.QaConfigRepository;
+import com.campuswall.qa.domain.repository.ReviewRepository;
 import com.campuswall.qa.domain.repository.SessionRepository;
 
 import java.util.function.Consumer;
@@ -37,12 +46,29 @@ public class QaService implements IQAService, AnswerTaskFactory {
     private AuditCitationService citationService;
     private IAudit auditClient;
     private ResponseAssembler responseAssembler;
+    /** 问答强规则库（可选）。 */
+    private IStrongRules ruleLibrary;
+    /** 问答配置仓储（拒答话术 / 模型开关 / 最大上下文 / 检索策略，可选）。 */
+    private QaConfigRepository qaConfigRepository;
+    /** 联网知识源（知识库未命中时的公开网页补充，可选）。 */
+    private IWebKnowledge webKnowledge;
     private SemanticCache cache;
+    /** 运营日志仓储（问答留痕 D6，可选）。 */
+    private OperationLogRepository operationLogRepository;
+    /** 人工复核队列（内容审核，可选）。 */
+    private ReviewRepository reviewRepository;
+    /** 多轮会话上下文（C1，可选）。 */
+    private ConversationService conversationService;
+    /** 推荐追问服务（C3，可选）。 */
+    private FollowUpService followUpService;
+    /** 澄清追问服务（C2，可选）。 */
+    private ClarifyService clarifyService;
 
     @Override
     public AnswerResp ask(QuestionReq req) {
         AnswerTask task = newTask(req);
         task.run();
+        rememberTurn(task);
         return task.response();
     }
 
@@ -51,7 +77,20 @@ public class QaService implements IQAService, AnswerTaskFactory {
         AnswerTask task = newTask(req);
         task.setTokenSink(tokenSink);
         task.run();
+        rememberTurn(task);
         onDone.accept(task.response());
+    }
+
+    /** 记录一轮问答上下文：仅审核通过的正常回答参与多轮指代补全。 */
+    private void rememberTurn(AnswerTask task) {
+        if (conversationService == null || task == null || task.getAnswer() == null || task.getQuestion() == null) {
+            return;
+        }
+        if (task.getAnswer().getAuditStatus() != AuditStatus.PASS) {
+            return;
+        }
+        conversationService.remember(task.getSessionId(), task.getQuestion().getText(),
+                task.getAnswer().getContent());
     }
 
     @Override
@@ -68,6 +107,15 @@ public class QaService implements IQAService, AnswerTaskFactory {
         task.setMessageRepository(messageRepository);
         task.setFeedbackRepository(feedbackRepository);
         task.setResponseAssembler(responseAssembler);
+        task.setRuleLibrary(ruleLibrary);
+        task.setQaConfigRepository(qaConfigRepository);
+        task.setWebKnowledge(webKnowledge);
+        task.setOperationLogRepository(operationLogRepository);
+        task.setReviewRepository(reviewRepository);
+        task.setConversationService(conversationService);
+        task.setFollowUpService(followUpService);
+        task.setClarifyService(clarifyService);
+        task.setUserId(session.getUserId());
         return task;
     }
 
@@ -118,6 +166,11 @@ public class QaService implements IQAService, AnswerTaskFactory {
         this.llmStream = llmStream;
     }
 
+    /** 注入联网知识源（知识库未命中时补充官网等公开资料）。 */
+    public void setWebKnowledge(IWebKnowledge webKnowledge) {
+        this.webKnowledge = webKnowledge;
+    }
+
     public void setCitationService(AuditCitationService citationService) {
         this.citationService = citationService;
     }
@@ -132,5 +185,40 @@ public class QaService implements IQAService, AnswerTaskFactory {
 
     public void setCache(SemanticCache cache) {
         this.cache = cache;
+    }
+
+    /** 注入问答强规则库（FAQ 强命中直出 + 业务硬约束）。 */
+    public void setRuleLibrary(IStrongRules ruleLibrary) {
+        this.ruleLibrary = ruleLibrary;
+    }
+
+    /** 注入问答配置仓储（拒答话术 / 模型开关 / 最大上下文 / 检索策略）。 */
+    public void setQaConfigRepository(QaConfigRepository qaConfigRepository) {
+        this.qaConfigRepository = qaConfigRepository;
+    }
+
+    /** 注入运营日志仓储（问答留痕 D6）。 */
+    public void setOperationLogRepository(OperationLogRepository operationLogRepository) {
+        this.operationLogRepository = operationLogRepository;
+    }
+
+    /** 注入多轮会话上下文（C1 基础多轮）。 */
+    public void setConversationService(ConversationService conversationService) {
+        this.conversationService = conversationService;
+    }
+
+    /** 注入推荐追问服务（C3）。 */
+    public void setFollowUpService(FollowUpService followUpService) {
+        this.followUpService = followUpService;
+    }
+
+    /** 注入澄清追问服务（C2）。 */
+    public void setClarifyService(ClarifyService clarifyService) {
+        this.clarifyService = clarifyService;
+    }
+
+    /** 注入人工复核队列（内容审核）。 */
+    public void setReviewRepository(ReviewRepository reviewRepository) {
+        this.reviewRepository = reviewRepository;
     }
 }

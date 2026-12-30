@@ -15,6 +15,10 @@ public class Citation {
     private String postUrl;
     /** 数据项 score Float，0.0~1.0，检索相似度得分。 */
     private Float score;
+    /** 知识条目标题（引用卡片展示用，可为空）。 */
+    private String title;
+    /** 知识条目摘要（引用卡片展示用，可为空）。 */
+    private String snippet;
 
     public Citation() {
     }
@@ -56,5 +60,21 @@ public class Citation {
 
     public void setScore(Float score) {
         this.score = score;
+    }
+
+    public String getTitle() {
+        return title;
+    }
+
+    public void setTitle(String title) {
+        this.title = title;
+    }
+
+    public String getSnippet() {
+        return snippet;
+    }
+
+    public void setSnippet(String snippet) {
+        this.snippet = snippet;
     }
 }

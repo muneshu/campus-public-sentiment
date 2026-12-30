@@ -3,6 +3,8 @@ package com.campuswall.qa.api.http;
 import com.campuswall.qa.api.dto.AnswerResp;
 import com.campuswall.qa.api.dto.ApiResponse;
 import com.campuswall.qa.api.dto.CitationDto;
+import com.campuswall.qa.domain.model.Clarify;
+import com.campuswall.qa.domain.model.ClarifyOption;
 
 import java.util.List;
 import java.util.Map;
@@ -69,7 +71,37 @@ public final class JsonWriter {
         writeString(sb, resp.auditStatus() == null ? null : resp.auditStatus().name());
         sb.append(",\"latencyMs\":").append(resp.latencyMs());
         sb.append(",\"isFallback\":").append(resp.isFallback());
+        sb.append(",\"followUps\":");
+        writeList(sb, resp.followUps() == null ? List.of() : resp.followUps());
+        sb.append(",\"answerType\":");
+        writeString(sb, resp.answerType());
+        sb.append(",\"clarify\":");
+        writeClarify(sb, resp.clarify());
         sb.append('}');
+    }
+
+    /** 澄清候选：question + options[{label,value}] + allowFreeText；空值序列化为 null。 */
+    private static void writeClarify(StringBuilder sb, Clarify clarify) {
+        if (clarify == null) {
+            sb.append("null");
+            return;
+        }
+        sb.append("{\"question\":");
+        writeString(sb, clarify.question());
+        sb.append(",\"options\":[");
+        List<ClarifyOption> options = clarify.options();
+        for (int i = 0; i < options.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            ClarifyOption option = options.get(i);
+            sb.append("{\"label\":");
+            writeString(sb, option.label());
+            sb.append(",\"value\":");
+            writeString(sb, option.value());
+            sb.append('}');
+        }
+        sb.append("],\"allowFreeText\":").append(clarify.allowFreeText()).append('}');
     }
 
     private static void writeCitation(StringBuilder sb, CitationDto c) {
@@ -186,8 +218,53 @@ public final class JsonWriter {
         return json.substring(quoteStart + 1, quoteEnd);
     }
 
-    /** 从 JSON 字符串中提取整数字段值。 */
-    public static Integer getInt(String json, String field, Integer defaultValue) {
+    /**
+     * 提取字符串字段并解码 JSON 转义（换行、引号、反斜杠与 Unicode 转义序列）。
+     * 用于正文、话术等多行文本字段，避免落库内容残留转义序列。
+     */
+    public static String getText(String json, String field, String defaultValue) {
+        String raw = getString(json, field, defaultValue);
+        return raw == null ? null : unescape(raw);
+    }
+
+    /** 解码 JSON 字符串转义序列。 */
+    public static String unescape(String text) {
+        if (text == null || text.indexOf('\\') < 0) {
+            return text;
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch != '\\' || i + 1 >= text.length()) {
+                sb.append(ch);
+                continue;
+            }
+            char next = text.charAt(++i);
+            switch (next) {
+                case 'n' -> sb.append('\n');
+                case 'r' -> sb.append('\r');
+                case 't' -> sb.append('\t');
+                case 'b' -> sb.append('\b');
+                case 'f' -> sb.append('\f');
+                case 'u' -> {
+                    if (i + 4 < text.length()) {
+                        try {
+                            sb.append((char) Integer.parseInt(text.substring(i + 1, i + 5), 16));
+                            i += 4;
+                        } catch (NumberFormatException ex) {
+                            sb.append(next);
+                        }
+                    } else {
+                        sb.append(next);
+                    }
+                }
+                default -> sb.append(next);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 从 JSON 字符串中提取整数字段值。 */    public static Integer getInt(String json, String field, Integer defaultValue) {
         String pattern = "\"" + field + "\"\\s*:\\s*";
         int idx = indexOfRegex(json, pattern);
         if (idx < 0) {
@@ -211,8 +288,27 @@ public final class JsonWriter {
         }
     }
 
-    private static int indexOfRegex(String text, String regex) {
-        // 极简实现：不依赖 java.util.regex，直接字面匹配关键部分
+    /** 从 JSON 字符串中提取布尔字段值。 */
+    public static Boolean getBoolean(String json, String field, Boolean defaultValue) {
+        String pattern = "\"" + field + "\"\\s*:\\s*";
+        int idx = indexOfRegex(json, pattern);
+        if (idx < 0) {
+            return defaultValue;
+        }
+        int start = idx + field.length() + 2;
+        while (start < json.length() && (Character.isWhitespace(json.charAt(start)) || json.charAt(start) == ':')) {
+            start++;
+        }
+        if (json.startsWith("true", start)) {
+            return Boolean.TRUE;
+        }
+        if (json.startsWith("false", start)) {
+            return Boolean.FALSE;
+        }
+        return defaultValue;
+    }
+
+    private static int indexOfRegex(String text, String regex) {        // 极简实现：不依赖 java.util.regex，直接字面匹配关键部分
         String literal = "\"" + regex.split("\"")[1] + "\"";
         int idx = text.indexOf(literal);
         if (idx < 0) {

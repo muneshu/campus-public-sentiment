@@ -1,5 +1,7 @@
 package com.campuswall.qa.domain.model;
 
+import java.time.LocalDateTime;
+
 /**
  * 消息（抽象基类）。
  * 对应类图 图 12：Message «abstract»，属性 msgId / sessionId / role / content，方法 render()。
@@ -13,6 +15,8 @@ public abstract class Message {
     private MsgRole role;
     /** 数据项 content，提问 ≤500 字，回答 ≤2000 字。 */
     private String content;
+    /** 消息创建时间（知识缺口按时间窗聚合使用）。 */
+    private LocalDateTime createdAt = LocalDateTime.now();
 
     protected Message() {
     }
@@ -57,5 +61,13 @@ public abstract class Message {
 
     public void setContent(String content) {
         this.content = content;
+    }
+
+    public LocalDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public void setCreatedAt(LocalDateTime createdAt) {
+        this.createdAt = createdAt == null ? LocalDateTime.now() : createdAt;
     }
 }

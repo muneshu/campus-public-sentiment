@@ -1,0 +1,11 @@
+.git
+.gitignore
+.idea
+.vscode
+docs
+out
+dist
+logs
+*.log
+config/llm.properties
+README.md

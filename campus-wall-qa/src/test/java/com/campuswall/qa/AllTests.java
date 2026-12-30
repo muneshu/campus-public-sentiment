@@ -22,6 +22,8 @@ public final class AllTests {
         results.addAll(new QaPipelineTest().run());
         results.addAll(new SupportServiceTest().run());
         results.addAll(new IntegrationTest().run());
+        results.addAll(new ExtensionTest().run());
+        results.addAll(new Mvp2Test().run());
         int code = TestKit.report(results, report, "问答编排 + 支撑服务");
         System.out.println(code == 0 ? "== 用例全部通过 ==" : "== 用例存在失败 ==");
         System.exit(code);

@@ -18,5 +18,14 @@ public interface ChunkRepository {
 
     void saveAll(List<Chunk> chunks);
 
+    /**
+     * 全量替换「管理端维护」的知识切片（启动时播种的基础语料不受影响）。
+     * <p>文档新增 / 编辑 / 下架后由应用层调用，保证检索视图与知识库一致。</p>
+     */
+    void replaceManaged(List<Chunk> chunks);
+
+    /** 当前全部切片（基础语料 + 管理端维护），用于整体重建向量索引。 */
+    List<Chunk> findAll();
+
     long countByIndexVersion(String indexVersion);
 }

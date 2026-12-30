@@ -1,0 +1,10 @@
+# 校园墙 AI 问答 · 官网定时抓取来源（管理后台「抓取来源」维护）
+# 由 /admin 页面或 /api/admin/sources 接口读写，保存后立即生效，无需重启。
+# 格式：编号|名称|URL|分类|正文标记|启用
+#   名称：管理端展示名称，同时作为入库知识文档的标题
+#   URL：仅允许 cumt.edu.cn 及其子域名，禁止内网与本机地址
+#   分类：教务 / 后勤 / 图书馆 / 奖助 / 校园墙规则 / 其他
+#   正文标记：正文从该文字出现处截取，留空表示使用整页正文
+#   启用：true / false（false 不参与每日定时抓取）
+src-xxjj|学校简介|https://www.cumt.edu.cn/xxgk/xxjj.htm|其他||true
+src-jbsj|学校基本数据|https://www.cumt.edu.cn/xxgk/jbsj2.htm|其他||true

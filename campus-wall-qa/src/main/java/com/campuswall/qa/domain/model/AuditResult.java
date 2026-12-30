@@ -10,9 +10,11 @@ import java.util.List;
 public class AuditResult {
 
     private AuditStatus status;
-    /** 风险标签，如 POLITICAL / PORN / ABUSE / NONE。 */
+    /** 风险标签：命中词条的分类，如 违法违规 / 涉稳 / 人身安全；未命中为 NONE。 */
     private String riskLabel;
     private List<String> hitWords;
+    /** 风险分：按命中词条严重级别累计（high 55 / medium 25 / low 10），上限 100。 */
+    private Integer riskScore;
     /** 审核供应商，便于 A/B 与成本核算。 */
     private String provider;
     private Long costMs;
@@ -53,6 +55,14 @@ public class AuditResult {
 
     public void setHitWords(List<String> hitWords) {
         this.hitWords = hitWords;
+    }
+
+    public Integer getRiskScore() {
+        return riskScore;
+    }
+
+    public void setRiskScore(Integer riskScore) {
+        this.riskScore = riskScore;
     }
 
     public String getProvider() {
